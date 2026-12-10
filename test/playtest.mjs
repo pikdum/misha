@@ -81,135 +81,268 @@ async function press(key, keyCode) {
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: keyCode });
 }
 
-const readOverlay = () => evaluate(`(() => {
-    const panel = document.getElementById('on-demand-translation');
-    if (!panel || panel.hidden || !panel.getClientRects().length) return null;
-    return { state: panel.dataset.state, text: panel.textContent.trim() };
-})()`);
-const readPausedSource = () => evaluate(`(() => {
-    const window = SceneManager._scene?._messageWindow;
-    if (!window?.isOpen() || !window.pause) return '';
-    return $gameMessage.allText();
-})()`);
 const japanese = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const english = text => /[a-z]{2,}/iu.test(text) && !japanese.test(text);
+const paint = target => evaluate('playtestPaint(' + target + ')');
+const commandPaint = () => paint('SceneManager._scene._commandWindow?.contents');
+const sceneIs = name => evaluate('SceneManager._scene instanceof ' + name);
+const pressEnter = () => press('Enter', 13);
+const pressEscape = () => press('Escape', 27);
+const toggle = () => press('F6', 117);
 
-async function showTranslation(expected) {
-    await press('F6', 117);
-    const overlay = await waitFor('the translation response', async () => {
-        const state = await readOverlay();
-        return state?.state === 'ready' || state?.state === 'error' ? state : null;
-    }, 40000);
-    assert.equal(overlay.state, expected, overlay.text);
-    return overlay.text;
+async function installPaintTrace() {
+    await evaluate(String.raw`(() => {
+        const drawn = new WeakMap();
+        const drawText = Bitmap.prototype._drawTextBody;
+        const clearRect = Bitmap.prototype.clearRect;
+        Bitmap.prototype._drawTextBody = function (text, x, y, width) {
+            if (!drawn.has(this)) drawn.set(this, []);
+            drawn.get(this).push({ text: String(text), x, y });
+            return drawText.call(this, text, x, y, width);
+        };
+        Bitmap.prototype.clearRect = function (x, y, width, height) {
+            if (drawn.has(this)) {
+                drawn.set(this, drawn.get(this).filter(mark =>
+                    mark.x < x || mark.x > x + width || mark.y < y || mark.y > y + height
+                ));
+            }
+            return clearRect.call(this, x, y, width, height);
+        };
+        globalThis.playtestPaint = bitmap => {
+            let text = '';
+            let baseline;
+            for (const mark of drawn.get(bitmap) || []) {
+                if (baseline !== undefined && baseline !== mark.y) text += '\n';
+                text += mark.text;
+                baseline = mark.y;
+            }
+            return text.trim();
+        };
+        SceneManager._scene._commandWindow.refresh();
+    })()`);
+}
+
+const readDialogue = () => evaluate(`(() => {
+    const scene = SceneManager._scene;
+    const message = scene._messageWindow;
+    if (!message?.isOpen() || !message.pause || message._waitCount > 0 || !$gameMessage.hasText()) return null;
+    return {
+        source: $gameMessage.allText(),
+        body: playtestPaint(message.contents),
+        speaker: playtestPaint(scene._nameBoxWindow?.contents)
+    };
+})()`);
+
+async function openCommand(windowName, symbol, nextScene) {
+    await waitFor('the native command ' + symbol, () => evaluate(`(() => {
+        const window = SceneManager._scene[${JSON.stringify(windowName)}];
+        if (!window?.active || !window.isOpen()) return false;
+        window.selectSymbol(${JSON.stringify(symbol)});
+        return window.currentSymbol() === ${JSON.stringify(symbol)};
+    })()`));
+    await pressEnter();
+    await waitFor(nextScene, () => sceneIs(nextScene));
+}
+
+async function saveScreenshot() {
+    if (!screenshot) return;
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(screenshot, Buffer.from(data, 'base64'));
 }
 
 try {
     await waitFor('an open debugger connection', () => socket.readyState === WebSocket.OPEN, 5000);
     await send('Page.bringToFront');
-    const engine = await waitFor('the New Game command', () => evaluate(`(() => {
+    const engine = await waitFor('an active title screen', () => evaluate(`(() => {
         if (!globalThis.SceneManager || !globalThis.Scene_Title) return null;
         const scene = SceneManager._scene;
-        if (!(scene instanceof Scene_Title) || !scene._commandWindow?.isOpenAndActive()) return null;
-        scene._commandWindow.selectSymbol('newGame');
-        return Utils.RPGMAKER_NAME;
+        return scene instanceof Scene_Title && scene._commandWindow?.isOpenAndActive()
+            ? Utils.RPGMAKER_NAME
+            : null;
     })()`));
-    await press('Enter', 13);
-    let source = '';
-    for (let pages = 0; pages < 12; pages++) {
-        source = await waitFor('an opening dialogue page', readPausedSource);
-        if (japanese.test(source)) break;
-        await press('Enter', 13);
-    }
-    assert(japanese.test(source), `Expected real Japanese opening dialogue in ${engine}`);
+    await installPaintTrace();
 
-    await evaluate(`(() => {
-        globalThis.playtestTranslationRequests = 0;
-        for (const protocol of ['http', 'https']) {
-            const client = require(protocol);
-            const original = client.request;
-            client.request = function (url) {
-                const request = original.apply(this, arguments);
-                if (typeof url === 'string' && url.includes('/v1/chat/completions')) {
-                    globalThis.playtestTranslationRequests++;
-                    const end = request.end;
-                    request.end = function (body) {
-                        globalThis.playtestLastSource = JSON.parse(body).messages[0].content;
-                        return end.apply(this, arguments);
-                    };
-                }
-                return request;
-            };
+    const titleCommands = await waitFor('title command text', commandPaint);
+    if (/new\s*game/iu.test(titleCommands)) await toggle();
+    await waitFor('Japanese title commands after F6', async () => /ニューゲーム/u.test(await commandPaint()));
+    await toggle();
+    await waitFor('English title commands after F6', async () => /new\s*game/iu.test(await commandPaint()));
+    if (!offline) {
+        const title = await waitFor('English title painted in RPG Maker', async () => {
+            const text = await paint('SceneManager._scene._gameTitleSprite?.bitmap');
+            return english(text) && text;
+        });
+        const replacesTitleArtwork = await evaluate(`!$dataSystem.optDrawTitle &&
+            PluginManager.parameters('OnDemandTranslation').replaceTitleArtwork === 'true'`);
+        if (replacesTitleArtwork) {
+            assert.equal(await evaluate('SceneManager._scene._backSprite2.visible'), false);
+            await toggle();
+            assert.equal(await evaluate('SceneManager._scene._backSprite2.visible'), true);
+            await toggle();
+            assert.equal(await evaluate('SceneManager._scene._backSprite2.visible'), false);
         }
-    })()`);
-    const requests = () => evaluate('globalThis.playtestTranslationRequests');
+        console.log(engine + ' title: ' + title);
+    }
 
-    const translation = await showTranslation(offline ? 'error' : 'ready');
-    if (!offline) {
-        assert(!japanese.test(translation) && /[a-z]{3}/iu.test(translation), translation);
-        assert.equal(await readPausedSource(), source, 'Translation changed the original dialogue');
+    await openCommand('_commandWindow', 'newGame', 'Scene_Map');
+    let opening;
+    for (let pages = 0; pages < 12; pages++) {
+        opening = await waitFor('a paused real opening dialogue page', readDialogue);
+        if (japanese.test(opening.source)) break;
+        await pressEnter();
     }
-    if (screenshot) {
-        const { data } = await send('Page.captureScreenshot', { format: 'png' });
-        await writeFile(screenshot, Buffer.from(data, 'base64'));
+    assert(japanese.test(opening.source), 'Expected Japanese game data for the opening dialogue');
+
+    if (offline) {
+        assert(japanese.test(opening.body), 'Unavailable server should leave the original dialogue readable');
+        await pressEnter();
+        await waitFor('dialogue advancing while the server is unavailable', async () => {
+            return await evaluate('$gameMessage.allText()') !== opening.source;
+        });
+        console.log(engine + ' offline fallback: ' + opening.body);
+    } else {
+        const localized = await waitFor('English opening dialogue painted natively', async () => {
+            const current = await readDialogue();
+            return current?.source === opening.source && english(current.body) && current;
+        });
+        if (engine === 'MZ') {
+            await waitFor('English speaker name painted in the native name box', async () => {
+                return english((await readDialogue())?.speaker ?? '');
+            });
+        }
+        console.log(engine + ' opening dialogue: ' + localized.body.replace(/\n/gu, ' '));
+        await saveScreenshot();
+        if (opening.source.split('\n').length <= 2) {
+            await toggle();
+            await waitFor('the open message to return to Japanese', async () => {
+                const current = await readDialogue();
+                return current?.source === opening.source && japanese.test(current.body);
+            });
+            await toggle();
+            await waitFor('the same open message to return to English', async () => {
+                const current = await readDialogue();
+                return current?.source === opening.source && english(current.body);
+            });
+        }
+        await pressEnter();
+
+        if (engine === 'MV') {
+            const namedPage = await waitFor('the next opening page with a speaker in the message body', async () => {
+                const current = await readDialogue();
+                return current?.source.includes('大天使クルスエル') && english(current.body) && current;
+            });
+            console.log(engine + ' inline speaker and dialogue: ' + namedPage.body.replace(/\n/gu, ' '));
+        }
+
+        const itemName = engine === 'MZ' ? '王の過ち' : 'ポーション';
+        await evaluate(`(() => {
+            const interpreter = $gameMap._interpreter;
+            if (interpreter.eventId()) $gameMap.eraseEvent(interpreter.eventId());
+            interpreter.clear();
+            const message = SceneManager._scene._messageWindow;
+            message._textState = null;
+            message.pause = false;
+            message.terminateMessage();
+            $gameParty.gainItem($dataItems.find(item => item?.name === ${JSON.stringify(itemName)}), 1);
+        })()`);
+        await waitFor('the player able to open the menu', () => evaluate('$gamePlayer.canMove() && SceneManager._scene.isMenuEnabled()'));
+        await pressEscape();
+        await waitFor('the Esc menu', () => sceneIs('Scene_Menu'));
+        await waitFor('English commands in the native Esc menu', async () => /items?/iu.test(await commandPaint()));
+        await waitFor('English party status text in the native Esc menu', async () => {
+            const status = await paint('SceneManager._scene._statusWindow?.contents');
+            if (!english(status)) return false;
+            if (engine === 'MV') return true;
+            const names = await evaluate(`Object.values(SceneManager._scene._statusWindow._additionalSprites)
+                .filter(sprite => sprite instanceof Sprite_Name && sprite.visible)
+                .map(sprite => playtestPaint(sprite.bitmap))`);
+            return names.every(english);
+        });
+        await toggle();
+        await waitFor('Japanese commands in the open Esc menu after F6', async () => /アイテム/u.test(await commandPaint()));
+        await toggle();
+        await waitFor('English commands restored in the open Esc menu', async () => /items?/iu.test(await commandPaint()));
+
+        await openCommand('_commandWindow', 'item', 'Scene_Item');
+        await waitFor('the native inventory initialized', () => evaluate('Boolean(SceneManager._scene._itemWindow)'));
+        const categorySelection = await evaluate('SceneManager._scene._categoryWindow.needsSelection?.() ?? true');
+        if (categorySelection) {
+            await waitFor('English inventory categories', async () => /items?/iu.test(await paint('SceneManager._scene._categoryWindow?.contents')));
+            await openCommand('_categoryWindow', 'item', 'Scene_Item');
+        }
+        await waitFor('an English translated item name in the inventory', async () => {
+            const names = await paint('SceneManager._scene._itemWindow?.contents');
+            return english(names) && (engine === 'MZ' ? /king/iu : /potion/iu).test(names);
+        });
+        if (engine === 'MZ') {
+            await waitFor('English item help text in the inventory', async () => {
+                const help = await paint('SceneManager._scene._helpWindow?.contents');
+                return english(help) && /seal|hero|calamity/iu.test(help);
+            });
+        }
+        await pressEscape();
+        if (categorySelection) {
+            await waitFor('the inventory category window after cancelling item selection', () => evaluate('SceneManager._scene._categoryWindow?.active'));
+            await pressEscape();
+        }
+        await waitFor('the menu after closing inventory', () => sceneIs('Scene_Menu'));
+
+        await openCommand('_commandWindow', 'options', 'Scene_Options');
+        await waitFor('English labels in Options', async () => {
+            const labels = await paint('SceneManager._scene._optionsWindow?.contents');
+            return /dash/iu.test(labels) && /BGM.{0,4}volume/iu.test(labels);
+        });
+        const dash = await evaluate(`(() => {
+            SceneManager._scene._optionsWindow.selectSymbol('alwaysDash');
+            return ConfigManager.alwaysDash;
+        })()`);
+        await pressEnter();
+        await waitFor('the original Always Dash option changing', async () => await evaluate('ConfigManager.alwaysDash') !== dash);
+        await pressEnter();
+        await waitFor('the original Always Dash option restored', async () => await evaluate('ConfigManager.alwaysDash') === dash);
+        console.log(engine + ' Esc, inventory, and Options use native English text and controls');
     }
-    if (!offline) {
-        const requestsBeforeReopen = await requests();
-        await press('F6', 117);
-        await waitFor('the overlay to close on F6', async () => !await readOverlay());
-        assert.equal(await showTranslation('ready'), translation);
-        assert.equal(await requests(), requestsBeforeReopen, 'Reopening sent another translation request');
-    }
-    await press('Enter', 13);
-    await waitFor('the overlay to clear when dialogue advances', async () => !await readOverlay());
-    console.log(`${engine} opening dialogue: ${source.replace(/\n/gu, ' ')}\n${translation}`);
 
     if (choices) {
-        const typedSource = '雨が止んだら、一緒に駅まで歩こう。';
+        await pressEscape();
+        await waitFor('the menu after closing Options', () => sceneIs('Scene_Menu'));
+        await pressEscape();
+        await waitFor('the game map after closing the menu', () => sceneIs('Scene_Map'));
         await evaluate(`(() => {
-            const message = SceneManager._scene._messageWindow;
-            message._textState = null;
-            message.pause = false;
-            message.terminateMessage();
-            $gameMessage.add(${JSON.stringify('\\|\\C[2]' + typedSource)});
-        })()`);
-        await waitFor('dialogue in a timed reveal', () => evaluate(`(() => {
-            const message = SceneManager._scene._messageWindow;
-            return message.isOpen() && message._waitCount > 15;
-        })()`));
-        const requestsBeforeReveal = await requests();
-        await press('F6', 117);
-        assert.match((await readOverlay()).text, /waiting for dialogue/iu);
-        assert.equal(await requests(), requestsBeforeReveal);
-        await waitFor('the complete dialogue translation', async () => (await readOverlay())?.state === 'ready');
-        assert.equal(await evaluate('globalThis.playtestLastSource'), typedSource);
-        await press('Enter', 13);
-        await waitFor('the overlay to clear after the timed dialogue', async () => !await readOverlay());
-
-        await evaluate(`(() => {
-            const message = SceneManager._scene._messageWindow;
-            message._textState = null;
-            message.pause = false;
-            message.terminateMessage();
             $gameMessage.setChoices(['宿に泊まる', '外に出る'], 0, -1);
             $gameMessage.setChoiceCallback(index => { globalThis.playtestChoice = index; });
         })()`);
         const readChoice = () => evaluate(`(() => {
-            const message = SceneManager._scene._messageWindow;
-            const window = message._choiceListWindow || message._choiceWindow;
-            return window.active && window.isOpen() ? { index: window.index(), labels: $gameMessage.choices() } : null;
+            const scene = SceneManager._scene;
+            const message = scene._messageWindow;
+            const window = scene._choiceListWindow || message._choiceListWindow || message._choiceWindow;
+            return window?.active && window.isOpen() ? {
+                index: window.index(),
+                labels: $gameMessage.choices(),
+                paint: playtestPaint(window.contents)
+            } : null;
         })()`);
-        const original = await waitFor('the two RPG Maker choices', readChoice);
-        assert.deepEqual(original, { index: 0, labels: ['宿に泊まる', '外に出る'] });
-        const translated = await showTranslation('ready');
-        assert.match(translated, /(?:inn|stay)/iu);
-        assert.match(translated, /(?:outside|go out)/iu);
-        assert.deepEqual(await readChoice(), original, 'Translation changed the original choices');
+        const choice = await waitFor('both English labels painted in the native choice list', async () => {
+            const list = await readChoice();
+            return list && /(?:inn|stay)/iu.test(list.paint) && /(?:outside|go out)/iu.test(list.paint) && list;
+        });
+        assert.deepEqual(choice.labels, ['宿に泊まる', '外に出る']);
+        assert.equal(choice.index, 0, 'Translation should preserve the default choice');
         await press('ArrowDown', 40);
-        await waitFor('the second choice to be selected', async () => (await readChoice())?.index === 1);
-        await press('Enter', 13);
-        await waitFor('the original choice callback', () => evaluate('globalThis.playtestChoice === 1'));
-        await waitFor('the overlay to clear after choosing', async () => !await readOverlay());
-        console.log(`${engine} choice translation preserves selection and callback: ${translated}`);
+        await waitFor('the second choice selected', async () => (await readChoice())?.index === 1);
+        await pressEnter();
+        await waitFor('the second choice reaching the original callback', () => evaluate('globalThis.playtestChoice === 1'));
+        console.log(engine + ' native choice labels preserve the original order and branch');
+
+        await evaluate(`(() => {
+            $gameMessage.setScroll(2, false);
+            $gameMessage.add('勇者はついに故郷へ帰った。');
+        })()`);
+        await waitFor('English text painted in the native scrolling window', async () => {
+            const scrolling = await paint('SceneManager._scene._scrollTextWindow?.contents');
+            return english(scrolling) && /hero|home/iu.test(scrolling);
+        });
+        console.log(engine + ' native scrolling text uses English');
     }
 } finally {
     socket.close();

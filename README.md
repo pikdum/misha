@@ -1,40 +1,42 @@
-# On-demand RPG Maker translation
+# RPG Maker translation
 
-Press **F6** on an RPG Maker MV or MZ dialogue screen to show an English translation in an overlay. Press **F6** again to close it. You can advance dialogue or select a choice with the game's usual controls.
+Press **F6** to switch between the original language and English in RPG Maker MV or MZ. The plugin translates the game's native title, dialogue, speaker names, choices, menus, and item descriptions in NW.js. It remembers your setting and caches translations for each game.
 
-If text is still appearing, the plugin waits for the next pause before sending it. If the server is unavailable, the original dialogue remains open. Press **F6** to retry or advance with the usual controls.
+Common Japanese menu labels switch immediately. Uncached text can take a moment. If the server is unavailable, you can keep playing in the original language. If a dialogue page is still being drawn when you press F6, the next page opens in the selected language.
+
+Text baked into images or videos stays part of the artwork. For a title rendered as artwork, the plugin adds the translated title to the foreground. If the second title image contains the Japanese logo, set `parameters.replaceTitleArtwork` to `"true"` to hide that layer in English mode.
 
 ## Start the translation server
 
-Start PLaMo 3 Translate 8B on the CPU so the game and compositor can use the GPU.
+Run PLaMo 3 Translate 8B with llama.cpp and keep the server running while you play. Use `--n-gpu-layers auto --fit-target 8192` to let llama.cpp fit the model while targeting 8 GiB of free VRAM.
 
 ```sh
-ROCR_VISIBLE_DEVICES=-1 llama-server \
+llama-server \
 	-hf pfnet/plamo-3-translate-8b-GGUF:Q4_K_M \
 	--host 127.0.0.1 --port 18080 --alias plamo-3-translate \
-	--device none --n-gpu-layers 0 --no-op-offload \
-	--ctx-size 2048 --parallel 1 --threads 4 --jinja --no-prefill-assistant
+	--ctx-size 2048 --parallel 1 --n-gpu-layers auto --fit-target 8192 \
+	--jinja --no-prefill-assistant
 ```
+
+For CPU-only inference, set `ROCR_VISIBLE_DEVICES=-1` and replace the GPU options with `--device none --n-gpu-layers 0 --no-op-offload --threads 4`.
 
 ## Install the plugin and play
 
 1. Extract the game. Find the directory that contains its `package.json`.
-2. From this repository, run `node install.mjs "/path/to/game"`. On NixOS, you can use `nix shell nixpkgs#nodejs -c node install.mjs "/path/to/game"`.
+2. From this repository, run `node install.mjs "/path/to/game"`. On NixOS, use `nix shell nixpkgs#nodejs -c node install.mjs "/path/to/game"`.
 3. Change to the game directory and run `nw .`.
-4. Start the game, wait for dialogue or choices, and press **F6**.
+4. Press **F6** anywhere in the game to switch languages. Translation is on by default.
 
-The installer puts the plugin in `js/plugins` or `www/js/plugins`. It saves a copy of the original registry as `plugins.js.before-local-translation`. When `package.json` has a missing or empty `name`, the installer adds a name and saves the original manifest alongside it.
+The installer puts the plugin in `js/plugins` or `www/js/plugins`. It saves the original registry as `plugins.js.before-local-translation`. If the NW.js manifest lacks a name, the installer supplies one and backs up the original. Run the same installer again to update an existing copy.
 
 ## Change the settings
 
-With the game closed, open `js/plugins.js` or `www/js/plugins.js` and find the `OnDemandTranslation` entry. Set `parameters.enabled` to `"false"` to disable it.
+With the game closed, open `js/plugins.js` or `www/js/plugins.js` and find the `OnDemandTranslation` entry. Set `parameters.enabled` to `"false"` to stop the plugin from loading.
 
-Set `parameters.endpoint` to the full chat completions URL if you use another server. The default is `http://127.0.0.1:18080/v1/chat/completions`. Update `parameters.model` to match the server's model alias. Set `parameters.hotkey`, `parameters.sourceLanguage`, or `parameters.targetLanguage` to change the shortcut or language pair.
-
-The plugin reads standard RPG Maker dialogue and choice windows in NW.js. Artwork and text drawn by custom UI plugins are outside the current scope.
+Set `parameters.endpoint` to the full chat completions URL. The default is `http://127.0.0.1:18080/v1/chat/completions`. Set `parameters.model` to the server's model alias. Change `parameters.hotkey`, `parameters.sourceLanguage`, or `parameters.targetLanguage` to adjust the shortcut or language pair.
 
 ## Run the playtest
 
-Start a fresh game with the NW.js SDK build and enable its debugger with `--remote-debugging-port=9229`. If the game manifest includes `--disable-devtools`, remove that flag from the playtest copy. With the translation server running, run `node test/playtest.mjs 9229 --choices` using Node.js 22 or later.
+Start a fresh game with the NW.js SDK and enable the debugger with `--remote-debugging-port=9229`. If the game manifest includes `--disable-devtools`, remove that flag from the playtest copy. Run `node test/playtest.mjs 9229` with Node.js 22 or later.
 
-The test starts a new game, translates its opening dialogue, checks cache reuse, and advances the dialogue. With `--choices`, it also checks a timed message and a pair of choices in the game's own message window. Use `--offline` instead of `--choices` with a fresh profile and an unavailable translation endpoint to check the fallback.
+The playtest uses the opening scenes from the two supplied games. Add `--choices` to exercise choice branches and scrolling text. With an unavailable endpoint and a fresh NW.js profile, use `--offline` to check the original-language fallback.

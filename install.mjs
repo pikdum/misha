@@ -43,7 +43,7 @@ function registerPlugin(registry) {
         plugins.push({
             name: pluginName,
             status: true,
-            description: "Translate the current dialogue and choices on demand.",
+            description: "Translate RPG Maker text in the native windows.",
             parameters: {
                 enabled: "true",
                 hotkey: "F6",

@@ -377,7 +377,7 @@
         ["どのファイルにセーブしますか？", "Which file would you like to save to?"],
         ["どのファイルをロードしますか？", "Which file would you like to load?"]
     ]);
-    const windowTextSources = new WeakMap();
+    const uiTextSources = new WeakMap();
     const drawingRichText = new WeakSet();
     const untranslatedWindows = [
         Window_Message, Window_ChoiceList, Window_ScrollText, Window_NameEdit, Window_NameInput,
@@ -401,12 +401,12 @@
         return lookupLabel(text);
     }
 
-    function rememberWindowText(window, text) {
+    function rememberUiText(owner, text) {
         if (typeof text !== "string") return;
         const core = text.trim();
         if (!sourceScript.test(text) && !glossary.terms.has(core) && !(usesCommonEnglish() && text.includes("Ｇ"))) return;
-        let sources = windowTextSources.get(window);
-        if (!sources) windowTextSources.set(window, sources = new Set());
+        let sources = uiTextSources.get(owner);
+        if (!sources) uiTextSources.set(owner, sources = new Set());
         if (sources.size >= 256) sources.delete(sources.values().next().value);
         sources.add(core);
     }
@@ -418,7 +418,7 @@
     const drawWindowText = Window_Base.prototype.drawText;
     Window_Base.prototype.drawText = function (text, ...args) {
         if (uiWindow(this)) {
-            rememberWindowText(this, text);
+            rememberUiText(this, text);
             text = lookupUiText(text);
         }
         return drawWindowText.call(this, text, ...args);
@@ -453,7 +453,7 @@
 
     function callRichText(window, original, text, args, draw) {
         if (!uiWindow(window) || drawingRichText.has(window)) return original.call(window, text, ...args);
-        if (draw) rememberWindowText(window, text);
+        if (draw) rememberUiText(window, text);
         const translated = lookupUiText(text);
         const display = draw && translated !== text ? wrapHelpText(window, translated, args[0], args[2]) : translated;
         drawingRichText.add(window);
@@ -480,7 +480,7 @@
         const original = Window_Base.prototype[method];
         Window_Base.prototype[method] = function (index) {
             const name = original.call(this, index);
-            if (uiWindow(this)) rememberWindowText(this, name);
+            if (uiWindow(this)) rememberUiText(this, name);
             return lookupUiText(name);
         };
     }
@@ -492,12 +492,12 @@
         };
     }
 
-    function withTranslatedBitmap(bitmap, draw) {
-        if (!bitmap || !enabled) return draw();
+    function withTranslatedBitmap(bitmap, draw, translate = lookupUiText) {
+        if (!bitmap) return draw();
         const hadOwn = Object.hasOwn(bitmap, "drawText");
         const original = bitmap.drawText;
         bitmap.drawText = function (text, ...args) {
-            return original.call(this, lookupUiText(text), ...args);
+            return original.call(this, translate(text), ...args);
         };
         try {
             return draw();
@@ -505,6 +505,58 @@
             if (hadOwn) bitmap.drawText = original;
             else delete bitmap.drawText;
         }
+    }
+
+    for (const klass of [globalThis.Sprite_JankenPlayerStatus, globalThis.Sprite_JankenEnemyStatus]) {
+        if (!klass) continue;
+        const drawName = klass.prototype.drawName;
+        klass.prototype.drawName = function (battler) {
+            const translateName = text => text.replace(/^(.*)(  Lv\..+)$/s, (_, name, level) => {
+                rememberUiText(this, name);
+                return lookupUiText(name) + level;
+            });
+            return withTranslatedBitmap(this.bitmap, () => drawName.call(this, battler), translateName);
+        };
+    }
+
+    const objectiveUi = globalThis.JankenObjectiveUI;
+    if (objectiveUi) {
+        const createObjective = objectiveUi.create;
+        objectiveUi.create = function (scene) {
+            const previous = scene?._jankenObjectiveHud;
+            const result = createObjective.call(this, scene);
+            const hud = scene?._jankenObjectiveHud;
+            if (!hud || hud === previous) return result;
+
+            const labelText = hud.labelText;
+            const setText = hud.setText;
+            let label = labelText.call(hud);
+            let source = hud._text;
+
+            hud.labelText = () => label;
+            hud.setText = function (text) {
+                if (source === text) return;
+                source = text;
+                uiTextSources.delete(this);
+                this.refresh();
+            };
+            hud.refresh = function () {
+                const originalLabel = labelText.call(this);
+                rememberUiText(this, originalLabel);
+                rememberUiText(this, source);
+                const translatedLabel = lookupUiText(originalLabel);
+                if (label !== translatedLabel) {
+                    label = translatedLabel;
+                    this.refreshLabel();
+                    this._textLayer.mask?.clear()
+                        .beginFill(0xffffff).drawRect(0, 0, this.textAreaWidth(), this.textHeight()).endFill();
+                    this.refreshText();
+                }
+                setText.call(this, lookupUiText(source));
+            };
+            hud.refresh();
+            return result;
+        };
     }
 
     const drawGameTitle = Scene_Title.prototype.drawGameTitle;
@@ -541,10 +593,11 @@
             if ($dataSystem.optDrawTitle) scene.drawGameTitle();
             else drawTitleArtworkCaption(scene);
         }
-        for (const window of scene._windowLayer?.children || []) {
-            const sources = windowTextSources.get(window);
+        const children = [...(scene._windowLayer?.children || []), ...scene.children];
+        for (const child of children) {
+            const sources = uiTextSources.get(child);
             if (!sources || (changes && !Array.from(sources).some(text => changes.has(text)))) continue;
-            if (typeof window.refresh === "function") window.refresh();
+            if (!child.destroyed && typeof child.refresh === "function") child.refresh();
         }
     }
 

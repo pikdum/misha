@@ -30,6 +30,8 @@
  *
  * @help
  * Press F6 to switch between original and translated text in NW.js.
+ * Put GLOSSARY.md beside package.json for game-specific terminology.
+ * Turn translation off and back on to reload the glossary.
  * Start a PLaMo 3 llama-server separately.
  */
 (function () {
@@ -44,6 +46,7 @@
     const sourceLanguage = params.sourceLanguage || "ja";
     const targetLanguage = params.targetLanguage || "en";
     const replaceTitleArtwork = params.replaceTitleArtwork === "true";
+    const glossaryPath = require("path").join(process.cwd(), "GLOSSARY.md");
     const cacheKey = JSON.stringify(["OnDemandTranslation:1", endpoint, model, sourceLanguage, targetLanguage]);
     const toggleKey = "OnDemandTranslation:enabled";
     const cache = readCache();
@@ -58,6 +61,7 @@
     }[sourceLanguage] || /\p{Letter}/u;
 
     let enabled = readSetting(toggleKey) !== "false";
+    let glossary = readGlossary();
     let requestController;
     let redrawTimer;
     let saveTimer;
@@ -82,6 +86,71 @@
         } catch (_) {
             return new Map();
         }
+    }
+
+    function parseGlossary(markdown) {
+        const sections = new Map();
+        let section;
+        for (const line of markdown.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+            const heading = line.match(/^#{1,6}\s+(.+?)\s*$/);
+            if (heading) {
+                const name = heading[1].toLowerCase();
+                section = undefined;
+                if (name === "context" || name === "terms") {
+                    if (sections.has(name)) throw new Error("Duplicate " + heading[1] + " section");
+                    section = [];
+                    sections.set(name, section);
+                }
+            } else if (section) {
+                section.push(line);
+            }
+        }
+        if (!sections.has("context") || !sections.has("terms")) {
+            throw new Error("Expected Context and Terms sections");
+        }
+        const context = sections.get("context").join("\n").trim().slice(0, 1200);
+        const [header, divider, ...rows] = sections.get("terms").map(line => line.trim()).filter(Boolean);
+        if (!/^\|\s*Source\s*\|\s*Translation\s*\|$/i.test(header) ||
+            !/^\|\s*:?-{3,}:?\s*\|\s*:?-{3,}:?\s*\|$/.test(divider)) {
+            throw new Error("Expected a Source and Translation table");
+        }
+        const terms = new Map();
+        for (const row of rows) {
+            const cells = row.match(/^\|([^|]+)\|([^|]+)\|$/);
+            if (!cells) throw new Error("Invalid term row");
+            const [, rawSource, rawTarget] = cells;
+            const source = rawSource.trim();
+            const target = rawTarget.trim();
+            if (!source || !target || terms.has(source)) throw new Error("Empty or duplicate glossary term");
+            terms.set(source, target);
+        }
+        const sources = Array.from(terms.keys()).sort((a, b) => b.length - a.length);
+        const alternatives = sources.map(source => {
+            const literal = source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const before = /^[a-z0-9_]/i.test(source) ? "(?<![a-zA-Z0-9_])" : "";
+            const after = /[a-z0-9_]$/i.test(source) ? "(?![a-zA-Z0-9_])" : "";
+            return before + literal + after;
+        });
+        return { context, terms, pattern: alternatives.length ? new RegExp(alternatives.join("|"), "gu") : null };
+    }
+
+    function readGlossary(previous) {
+        if (!usesCommonEnglish()) return { context: "", terms: new Map(), pattern: null };
+        try {
+            return parseGlossary(require("fs").readFileSync(glossaryPath, "utf8"));
+        } catch (error) {
+            if (error.code !== "ENOENT") {
+                console.warn("OnDemandTranslation: GLOSSARY.md ignored: " + error.message);
+                if (previous) return previous;
+            }
+            return { context: "", terms: new Map(), pattern: null };
+        }
+    }
+
+    function matchingTerms(text) {
+        if (!glossary.pattern) return [];
+        const matches = new Set(text.match(glossary.pattern));
+        return Array.from(matches).slice(0, 12).map(source => ({ source, target: glossary.terms.get(source) }));
     }
 
     function scheduleRedraw(texts) {
@@ -116,19 +185,24 @@
     }
 
     function compose(text, options, awaiting) {
-        if (!enabled || typeof text !== "string" || !sourceScript.test(text)) return text;
-        const context = options.context || "";
+        if (!enabled || typeof text !== "string") return text;
+        const wholeLabel = options.label && glossary.terms.get(text.trim());
+        if (wholeLabel) return text.replace(text.trim(), () => wholeLabel);
+        if (!sourceScript.test(text)) return text;
+        const context = [glossary.context, options.context].filter(Boolean).join("\n");
         return textParts(text, options.paragraph).map((part, index) => {
             if (index % 2 || !sourceScript.test(part)) return part;
             const phrase = part.trim();
             if (phrase.length > 1200) return part;
-            const common = usesCommonEnglish() && commonEnglish.get(phrase);
-            if (common) return part.replace(phrase, () => common);
-            const key = JSON.stringify([phrase, context]);
+            const known = (options.label && glossary.terms.get(phrase)) ||
+                (usesCommonEnglish() && commonEnglish.get(phrase));
+            if (known) return part.replace(phrase, () => known);
+            const terms = matchingTerms(phrase);
+            const key = JSON.stringify(terms.length ? [phrase, context, terms] : [phrase, context]);
             if (cache.has(key)) {
                 return part.replace(phrase, () => cache.get(key));
             }
-            const job = enqueue(key, phrase, context, Boolean(options.priority), text);
+            const job = enqueue(key, phrase, context, terms, Boolean(options.priority), text);
             if (awaiting && job) awaiting.add(job.done);
             return part;
         }).join("");
@@ -136,6 +210,10 @@
 
     function lookup(text, options = {}) {
         return compose(text, options);
+    }
+
+    function lookupLabel(text, priority = false) {
+        return lookup(text, { label: true, priority });
     }
 
     async function translateText(text, options = {}) {
@@ -152,7 +230,7 @@
         return lookup(text, options);
     }
 
-    function enqueue(key, phrase, context, priority, original) {
+    function enqueue(key, phrase, context, terms, priority, original) {
         const existing = jobs.get(key);
         if (existing) {
             existing.priority ||= priority;
@@ -163,7 +241,7 @@
 
         let finish;
         const done = new Promise(resolve => { finish = resolve; });
-        const job = { key, phrase, context, priority, originals: new Set([original]), done, finish };
+        const job = { key, phrase, context, terms, priority, originals: new Set([original]), done, finish };
         jobs.set(key, job);
         queueMicrotask(runQueue);
         return job;
@@ -181,7 +259,8 @@
                 chat_template_kwargs: {
                     source_lang: sourceLanguage,
                     target_lang: targetLanguage,
-                    ...(job.context ? { context: job.context } : {})
+                    ...(job.context ? { context: job.context } : {}),
+                    ...(job.terms.length ? { glossary: job.terms } : {})
                 },
                 temperature: 0,
                 max_tokens: 384,
@@ -267,6 +346,7 @@
             for (const job of jobs.values()) job.finish();
             jobs.clear();
         } else {
+            glossary = readGlossary(glossary);
             failed.clear();
         }
         refreshTranslations();
@@ -304,21 +384,25 @@
 
     function lookupUiText(text) {
         if (!enabled || typeof text !== "string" || !text) return text;
+        const core = text.trim();
+        const exact = glossary.terms.get(core);
+        if (exact) return text.replace(core, () => exact);
         if (usesCommonEnglish()) {
-            const core = text.trim();
             const known = commonEnglish.get(core);
             if (known) return text.replace(core, () => known);
             if (/^ファイル\s+\d+$/.test(core)) return text.replace("ファイル", "File");
         }
-        return lookup(text);
+        return lookupLabel(text);
     }
 
     function rememberWindowText(window, text) {
-        if (typeof text !== "string" || (!sourceScript.test(text) && !(usesCommonEnglish() && text.includes("Ｇ")))) return;
+        if (typeof text !== "string") return;
+        const core = text.trim();
+        if (!sourceScript.test(text) && !glossary.terms.has(core) && !(usesCommonEnglish() && text.includes("Ｇ"))) return;
         let sources = windowTextSources.get(window);
         if (!sources) windowTextSources.set(window, sources = new Set());
         if (sources.size >= 256) sources.delete(sources.values().next().value);
-        sources.add(text.trim());
+        sources.add(core);
     }
 
     function uiWindow(window) {
@@ -550,8 +634,8 @@
         translateText(blocks[0], options).then(() => { record.ready = true; });
         for (const block of blocks.slice(1)) lookup(block, { ...options, priority: false });
         if (!scrolling) {
-            if (message.speakerName?.()) lookup(message.speakerName());
-            for (const choice of message.choices()) lookup(choice);
+            if (message.speakerName?.()) lookupLabel(message.speakerName());
+            for (const choice of message.choices()) lookupLabel(choice);
         }
         return record;
     }
@@ -614,7 +698,7 @@
     const originalChoiceName = Window_ChoiceList.prototype.commandName;
     Window_ChoiceList.prototype.commandName = function (index) {
         const name = originalChoiceName.apply(this, arguments);
-        return enabled ? lookup(name, { priority: true }) : name;
+        return lookupLabel(name, true);
     };
 
     const originalChoiceWidth = Window_ChoiceList.prototype.maxChoiceWidth;
@@ -622,7 +706,7 @@
         if (!enabled) return originalChoiceWidth.apply(this, arguments);
         let width = 96;
         for (const choice of $gameMessage.choices()) {
-            const label = lookup(choice, { priority: true });
+            const label = lookupLabel(choice, true);
             const measured = this.textSizeEx
                 ? Math.ceil(this.textSizeEx(label).width) + this.itemPadding() * 2
                 : this.textWidthEx(label) + this.textPadding() * 2;
@@ -643,7 +727,7 @@
     if (originalSetSpeakerName) {
         Window_NameBox.prototype.setName = function (name) {
             originalSpeakerNames.set(this, name);
-            return originalSetSpeakerName.call(this, enabled ? lookup(name, { priority: true }) : name);
+            return originalSetSpeakerName.call(this, lookupLabel(name, true));
         };
     }
 
@@ -712,7 +796,7 @@
         const box = window._nameBoxWindow;
         const name = box && originalSpeakerNames.get(box);
         if (box?.openness && name) {
-            const displayName = enabled ? lookup(name, { priority: true }) : name;
+            const displayName = lookupLabel(name, true);
             if (displayName !== box._name) {
                 originalSetSpeakerName.call(box, displayName);
                 box.start();

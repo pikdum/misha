@@ -29,6 +29,20 @@ For CPU-only inference, set `ROCR_VISIBLE_DEVICES=-1` and replace the GPU option
 
 The installer puts the plugin in `js/plugins` or `www/js/plugins`. It saves the original registry as `plugins.js.before-local-translation`. If the NW.js manifest lacks a name, the installer supplies one and backs up the original. Run the same installer again to update an existing copy.
 
+## Generate a glossary
+
+Run this once for an extracted game. Pass the directory that contains its `package.json`.
+
+```sh
+node generate-glossary.mjs "/path/to/game"
+```
+
+Add `--synopsis-url "https://…"` to use a store page's description metadata, or `--synopsis "…"` to supply the premise yourself. The `codex exec` drafting step sends the extracted terms, selected dialogue, and synopsis to its configured model provider. Use `--model` to select a Codex model. To use another provider, pass `--draft-command` with the path to an executable that reads the JSON game evidence from stdin and returns JSON with `context` and a `terms` array of `{ "source": "…", "target": "…" }` objects.
+
+The generator writes `GLOSSARY.md` beside `package.json` and preserves an existing file. During play the plugin reads the `Context` section and the `Source` and `Translation` columns under `Terms`. Matching terms guide PLaMo inside dialogue and appear directly when a label exactly matches the source term. Requests during play go to your configured translation endpoint.
+
+To correct a name or item, edit its row. Press **F6** twice to turn translation off and back on. The plugin rereads the glossary and requests a fresh translation when the applicable terms or context have changed.
+
 ## Change the settings
 
 With the game closed, open `js/plugins.js` or `www/js/plugins.js` and find the `OnDemandTranslation` entry. Set `parameters.enabled` to `"false"` to stop the plugin from loading.
@@ -39,4 +53,4 @@ Set `parameters.endpoint` to the full chat completions URL. The default is `http
 
 Start a fresh game with the NW.js SDK and enable the debugger with `--remote-debugging-port=9229`. If the game manifest includes `--disable-devtools`, remove that flag from the playtest copy. Run `node test/playtest.mjs 9229` with Node.js 22 or later.
 
-The playtest uses the opening scenes from the two supplied games. Add `--choices` to exercise choice branches and scrolling text. With an unavailable endpoint and a fresh NW.js profile, use `--offline` to check the original-language fallback.
+The playtest uses the opening scenes from the two supplied games. Add `--choices` to exercise choice branches and scrolling text. With a generated glossary in a disposable game copy, use `--glossary` to check that an edit takes effect via F6. With an unavailable endpoint and a fresh NW.js profile, use `--offline` to check the original-language fallback.

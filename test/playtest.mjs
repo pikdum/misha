@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
-const { positionals: [port], values: { screenshot, offline, choices } } = parseArgs({
+const { positionals: [port], values: { screenshot, offline, choices, glossary } } = parseArgs({
     options: {
         screenshot: { type: 'string' },
         offline: { type: 'boolean' },
-        choices: { type: 'boolean' }
+        choices: { type: 'boolean' },
+        glossary: { type: 'boolean' }
     },
     allowPositionals: true
 });
-assert(/^\d+$/u.test(port), 'Usage: node test/playtest.mjs <debug-port> [--screenshot file.png] [--offline] [--choices]');
-assert(!(offline && choices), 'Run choice and offline checks separately');
+assert(/^\d+$/u.test(port), 'Usage: node test/playtest.mjs <debug-port> [--screenshot file.png] [--offline] [--choices] [--glossary]');
+assert(!(offline && (choices || glossary)), 'Run offline checks separately');
 
 const gamePage = await waitFor('NW.js game page', async () => {
     const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
@@ -85,6 +87,7 @@ const japanese = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const english = text => /[a-z]{2,}/iu.test(text) && !japanese.test(text);
 const paint = target => evaluate('playtestPaint(' + target + ')');
 const commandPaint = () => paint('SceneManager._scene._commandWindow?.contents');
+const itemPaint = () => paint('SceneManager._scene._itemWindow?.contents');
 const sceneIs = name => evaluate('SceneManager._scene instanceof ' + name);
 const pressEnter = () => press('Enter', 13);
 const pressEscape = () => press('Escape', 27);
@@ -150,6 +153,64 @@ async function saveScreenshot() {
     await writeFile(screenshot, Buffer.from(data, 'base64'));
 }
 
+async function glossaryFixture(itemName) {
+    const path = join(await evaluate('process.cwd()'), 'GLOSSARY.md');
+    const original = await readFile(path, 'utf8');
+    const context = original.match(/^## Context[ \t]*\r?\n([\s\S]*?)^## Terms\b/mu)?.[1].trim();
+    assert(context, 'Generated glossary has a game context');
+    const lines = original.split('\n');
+    const row = lines.findIndex(line => line.startsWith('|') && line.split('|')[1].trim() === itemName);
+    assert(row >= 0, 'Generated glossary contains ' + itemName);
+    const cells = lines[row].split('|');
+    const translation = cells[2]?.trim();
+    assert(translation, 'Generated glossary has a translation for ' + itemName);
+    const revised = 'Moonlit Test Relic';
+    cells[2] = ' ' + revised + ' ';
+    lines[row] = cells.join('|');
+    const sentence = 'これは' + itemName + 'です。';
+    await evaluate(`(() => {
+        globalThis.playtestGlossaryRequests = [];
+        for (const protocol of ['http', 'https']) {
+            const client = require(protocol);
+            const original = client.request;
+            client.request = function (...args) {
+                const request = original.apply(this, args);
+                const end = request.end;
+                request.end = function (data, ...rest) {
+                    if (typeof data === 'string') {
+                        try {
+                            const payload = JSON.parse(data);
+                            if (payload.messages?.[0]?.content === ${JSON.stringify(sentence)}) {
+                                playtestGlossaryRequests.push(payload.chat_template_kwargs);
+                            }
+                        } catch (_) {}
+                    }
+                    return end.call(this, data, ...rest);
+                };
+                return request;
+            };
+        }
+    })()`);
+    return { path, original, modified: lines.join('\n'), context, itemName, sentence, translation, revised };
+}
+
+async function checkGlossaryDialogue(fixture, expectedTranslation, requestIndex) {
+    await evaluate('$gameMessage.add(' + JSON.stringify(fixture.sentence) + ')');
+    const args = await waitFor('native dialogue request with glossary context', () => {
+        return evaluate('playtestGlossaryRequests[' + requestIndex + ']');
+    });
+    assert.equal(args.context, fixture.context, 'Dialogue request includes the game context');
+    assert.deepEqual(args.glossary, [{ source: fixture.itemName, target: expectedTranslation }]);
+    await waitFor('English native glossary dialogue', async () => {
+        const current = await readDialogue();
+        return current?.source === fixture.sentence && english(current.body);
+    });
+    await pressEnter();
+    await waitFor('the native glossary dialogue to advance', () => evaluate('!$gameMessage.hasText()'));
+}
+
+let fixture;
+let restoreGlossary = false;
 try {
     await waitFor('an open debugger connection', () => socket.readyState === WebSocket.OPEN, 5000);
     await send('Page.bringToFront');
@@ -245,6 +306,10 @@ try {
             message.terminateMessage();
             $gameParty.gainItem($dataItems.find(item => item?.name === ${JSON.stringify(itemName)}), 1);
         })()`);
+        if (glossary) {
+            fixture = await glossaryFixture(itemName);
+            await checkGlossaryDialogue(fixture, fixture.translation, 0);
+        }
         await waitFor('the player able to open the menu', () => evaluate('$gamePlayer.canMove() && SceneManager._scene.isMenuEnabled()'));
         await pressEscape();
         await waitFor('the Esc menu', () => sceneIs('Scene_Menu'));
@@ -271,9 +336,20 @@ try {
             await openCommand('_categoryWindow', 'item', 'Scene_Item');
         }
         await waitFor('an English translated item name in the inventory', async () => {
-            const names = await paint('SceneManager._scene._itemWindow?.contents');
+            const names = await itemPaint();
+            if (fixture) return names.includes(fixture.translation);
             return english(names) && (engine === 'MZ' ? /king/iu : /potion/iu).test(names);
         });
+        if (fixture) {
+            await toggle();
+            await waitFor('the original name in the native inventory after F6', async () => (await itemPaint()).includes(itemName));
+            restoreGlossary = true;
+            await writeFile(fixture.path, fixture.modified);
+            await toggle();
+            await waitFor('the edited glossary name in the open native inventory', async () => {
+                return (await itemPaint()).includes(fixture.revised);
+            });
+        }
         if (engine === 'MZ') {
             await waitFor('English item help text in the inventory', async () => {
                 const help = await paint('SceneManager._scene._helpWindow?.contents');
@@ -303,11 +379,18 @@ try {
         console.log(engine + ' Esc, inventory, and Options use native English text and controls');
     }
 
-    if (choices) {
+    if (choices || fixture) {
         await pressEscape();
         await waitFor('the menu after closing Options', () => sceneIs('Scene_Menu'));
         await pressEscape();
         await waitFor('the game map after closing the menu', () => sceneIs('Scene_Map'));
+    }
+    if (fixture) {
+        await checkGlossaryDialogue(fixture, fixture.revised, 1);
+        console.log('Generated glossary paints in the inventory and reloads for the same native dialogue');
+    }
+
+    if (choices) {
         await evaluate(`(() => {
             $gameMessage.setChoices(['宿に泊まる', '外に出る'], 0, -1);
             $gameMessage.setChoiceCallback(index => { globalThis.playtestChoice = index; });
@@ -345,5 +428,9 @@ try {
         console.log(engine + ' native scrolling text uses English');
     }
 } finally {
-    socket.close();
+    try {
+        if (restoreGlossary) await writeFile(fixture.path, fixture.original);
+    } finally {
+        socket.close();
+    }
 }

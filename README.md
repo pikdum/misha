@@ -23,7 +23,7 @@ For CPU-only inference, set `ROCR_VISIBLE_DEVICES=-1` and replace the GPU option
 ## Install the plugin and play
 
 1. Extract the game. Find the directory that contains its `package.json`.
-2. From this repository, run `node install.mjs "/path/to/game"`. On NixOS, use `nix shell nixpkgs#nodejs -c node install.mjs "/path/to/game"`.
+2. From this repository, run `nix run .#install -- "/path/to/game"`. With Node.js installed, you can also run `node install.mjs "/path/to/game"`.
 3. Change to the game directory and run `nw .`.
 4. Press **F6** anywhere in the game to switch languages. Translation is on by default.
 
@@ -34,10 +34,10 @@ The installer puts the plugin in `js/plugins` or `www/js/plugins`. It saves the 
 Run this once for an extracted game. Pass the directory that contains its `package.json`.
 
 ```sh
-node generate-glossary.mjs "/path/to/game"
+nix run .#generate-glossary -- "/path/to/game"
 ```
 
-Add `--synopsis-url "https://…"` to use a store page's description metadata, or `--synopsis "…"` to supply the premise yourself. The `codex exec` drafting step sends the extracted terms, selected dialogue, and synopsis to its configured model provider. Use `--model` to select a Codex model. To use another provider, pass `--draft-command` with the path to an executable that reads the JSON game evidence from stdin and returns JSON with `context` and a `terms` array of `{ "source": "…", "target": "…" }` objects.
+With Node.js installed, you can also run `node generate-glossary.mjs "/path/to/game"`. Add `--synopsis-url "https://…"` to use a store page's description metadata, or `--synopsis "…"` to supply the premise yourself. By default, the generator uses `codex` from your `PATH` to send the extracted terms, selected dialogue, and synopsis to its configured model provider. Use `--model` to select a Codex model. To use another provider, pass `--draft-command` with the path to an executable that reads the JSON game evidence from stdin and returns JSON with `context` and a `terms` array of `{ "source": "…", "target": "…" }` objects.
 
 The generator writes `GLOSSARY.md` beside `package.json` and preserves an existing file. During play the plugin reads the `Context` section and the `Source` and `Translation` columns under `Terms`. Matching terms guide PLaMo inside dialogue and appear directly when a label exactly matches the source term. Requests during play go to your configured translation endpoint.
 

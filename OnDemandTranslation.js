@@ -23,6 +23,11 @@
  * @param targetLanguage
  * @default en
  *
+ * @param dialogueHistory
+ * @type boolean
+ * @desc Use the two preceding dialogue pages in the same event as context.
+ * @default true
+ *
  * @param replaceTitleArtwork
  * @type boolean
  * @desc Hide the second title image if it contains the Japanese logo.
@@ -45,6 +50,7 @@
     const model = params.model || "plamo-3-translate";
     const sourceLanguage = params.sourceLanguage || "ja";
     const targetLanguage = params.targetLanguage || "en";
+    const dialogueHistory = params.dialogueHistory !== "false";
     const replaceTitleArtwork = params.replaceTitleArtwork === "true";
     const glossaryPath = require("path").join(process.cwd(), "GLOSSARY.md");
     const cacheKey = JSON.stringify(["OnDemandTranslation:1", endpoint, model, sourceLanguage, targetLanguage]);
@@ -546,6 +552,8 @@
     const drawnDialogue = new WeakMap();
     const originalSpeakerNames = new WeakMap();
     const drawnChoiceLabels = new WeakMap();
+    const recentPagesByInterpreter = new WeakMap();
+    const precedingPagesByQueue = new WeakMap();
     let messageTextForDrawing;
     let dialogueGeneration = 0;
 
@@ -566,9 +574,15 @@
         }
     }
 
+    function dialogueContext(speaker, previousPages) {
+        const current = speaker ? "Speaker: " + speaker : "";
+        if (!previousPages?.length) return current;
+        return [current, "Previous dialogue in this event:", ...previousPages].filter(Boolean).join("\n");
+    }
+
     function dialogueOptions(message, scrolling) {
-        const speaker = message.speakerName?.();
-        return { context: speaker ? "Speaker: " + speaker : "", priority: true, paragraph: !scrolling };
+        const previousPages = scrolling ? undefined : precedingPagesByQueue.get(message._texts);
+        return { context: dialogueContext(message.speakerName?.(), previousPages), priority: true, paragraph: !scrolling };
     }
 
     function wrapMessage(window, text, scrolling) {
@@ -675,12 +689,37 @@
         return result;
     };
 
+    const clearInterpreter = Game_Interpreter.prototype.clear;
+    Game_Interpreter.prototype.clear = function () {
+        recentPagesByInterpreter.delete(this);
+        return clearInterpreter.apply(this, arguments);
+    };
+
+    function rememberDialoguePage(interpreter, message, source) {
+        const mapId = $gameMap?.mapId();
+        const prior = recentPagesByInterpreter.get(interpreter);
+        const pages = prior && prior.mapId === mapId ? prior.pages : [];
+        precedingPagesByQueue.set(message._texts, pages);
+
+        const plain = textParts(source, true).filter((_, index) => index % 2 === 0).join("")
+            .replace(/\s+/g, " ").trim();
+        if (!sourceScript.test(plain)) return pages;
+        const speaker = message.speakerName?.();
+        const page = (speaker ? "[" + speaker + "] " : "") + plain.slice(-160);
+        const recent = [...pages.slice(-1), page];
+        recentPagesByInterpreter.set(interpreter, { mapId, pages: recent });
+        return recent;
+    }
+
     const showEventText = Game_Interpreter.prototype.command101;
     Game_Interpreter.prototype.command101 = function () {
         const busy = $gameMessage.isBusy();
         const result = showEventText.apply(this, arguments);
-        if (!enabled || busy || !$gameMessage.hasText()) return result;
-        lookup($gameMessage.allText(), dialogueOptions($gameMessage, false));
+        if (busy || !$gameMessage.hasText()) return result;
+        const source = $gameMessage.allText();
+        const recent = dialogueHistory ? rememberDialoguePage(this, $gameMessage, source) : undefined;
+        if (!enabled) return result;
+        lookup(source, dialogueOptions($gameMessage, false));
 
         const nextIndex = this._index + (Utils.RPGMAKER_NAME === "MZ" ? 1 : 0);
         const next = this._list?.[nextIndex];
@@ -689,8 +728,8 @@
             for (let index = nextIndex + 1; this._list[index]?.code === 401; index++) {
                 lines.push(this._list[index].parameters[0]);
             }
-            const speaker = next.parameters[4];
-            lookup(lines.join("\n"), { context: speaker ? "Speaker: " + speaker : "", paragraph: true });
+            const speaker = Utils.RPGMAKER_NAME === "MZ" ? next.parameters[4] : undefined;
+            lookup(lines.join("\n"), { context: dialogueContext(speaker, recent), paragraph: true });
         }
         return result;
     };

@@ -49,8 +49,10 @@ With the game closed, open `js/plugins.js` or `www/js/plugins.js` and find the `
 
 Set `parameters.endpoint` to the full chat completions URL. The default is `http://127.0.0.1:18080/v1/chat/completions`. Set `parameters.model` to the server's model alias. Change `parameters.hotkey`, `parameters.sourceLanguage`, or `parameters.targetLanguage` to adjust the shortcut or language pair.
 
+Dialogue requests can include the two preceding source pages from the same event. Set `parameters.dialogueHistory` to `"false"` to turn this off for a game.
+
 ## Run the playtest
 
 Start a fresh game with the NW.js SDK and enable the debugger with `--remote-debugging-port=9229`. If the game manifest includes `--disable-devtools`, remove that flag from the playtest copy. Run `node test/playtest.mjs 9229` with Node.js 22 or later.
 
-The playtest uses the opening scenes from the two supplied games. Add `--choices` to exercise choice branches and scrolling text. With a generated glossary in a disposable game copy, use `--glossary` to check that an edit takes effect via F6. With an unavailable endpoint and a fresh NW.js profile, use `--offline` to check the original-language fallback.
+The playtest uses the opening scenes from the two supplied games. Add `--choices` to exercise choice branches and scrolling text, or `--history` to check that dialogue context resets between events. With a generated glossary in a disposable game copy, use `--glossary` to check that an edit takes effect via F6. With an unavailable endpoint and a fresh NW.js profile, use `--offline` to check the original-language fallback.

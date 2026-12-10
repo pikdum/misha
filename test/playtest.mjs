@@ -4,17 +4,18 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
-const { positionals: [port], values: { screenshot, offline, choices, glossary } } = parseArgs({
+const { positionals: [port], values: { screenshot, offline, choices, glossary, history } } = parseArgs({
     options: {
         screenshot: { type: 'string' },
         offline: { type: 'boolean' },
         choices: { type: 'boolean' },
-        glossary: { type: 'boolean' }
+        glossary: { type: 'boolean' },
+        history: { type: 'boolean' }
     },
     allowPositionals: true
 });
-assert(/^\d+$/u.test(port), 'Usage: node test/playtest.mjs <debug-port> [--screenshot file.png] [--offline] [--choices] [--glossary]');
-assert(!(offline && (choices || glossary)), 'Run offline checks separately');
+assert(/^\d+$/u.test(port), 'Usage: node test/playtest.mjs <debug-port> [--screenshot file.png] [--offline] [--choices] [--glossary] [--history]');
+assert(!(offline && (choices || glossary || history)), 'Run offline checks separately');
 
 const gamePage = await waitFor('NW.js game page', async () => {
     const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
@@ -153,6 +154,34 @@ async function saveScreenshot() {
     await writeFile(screenshot, Buffer.from(data, 'base64'));
 }
 
+async function traceTranslations() {
+    await evaluate(`(() => {
+        globalThis.playtestTranslationRequests = [];
+        for (const protocol of ['http', 'https']) {
+            const client = require(protocol);
+            const original = client.request;
+            client.request = function (...args) {
+                const request = original.apply(this, args);
+                const end = request.end;
+                request.end = function (data, ...rest) {
+                    if (typeof data === 'string') {
+                        try {
+                            const payload = JSON.parse(data);
+                            if (payload.chat_template_kwargs) playtestTranslationRequests.push(payload);
+                        } catch (_) {}
+                    }
+                    return end.call(this, data, ...rest);
+                };
+                return request;
+            };
+        }
+    })()`);
+}
+
+function translationRequests(source) {
+    return evaluate('playtestTranslationRequests.filter(request => request.messages[0].content === ' + JSON.stringify(source) + ')');
+}
+
 async function glossaryFixture(itemName) {
     const path = join(await evaluate('process.cwd()'), 'GLOSSARY.md');
     const original = await readFile(path, 'utf8');
@@ -168,36 +197,13 @@ async function glossaryFixture(itemName) {
     cells[2] = ' ' + revised + ' ';
     lines[row] = cells.join('|');
     const sentence = 'これは' + itemName + 'です。';
-    await evaluate(`(() => {
-        globalThis.playtestGlossaryRequests = [];
-        for (const protocol of ['http', 'https']) {
-            const client = require(protocol);
-            const original = client.request;
-            client.request = function (...args) {
-                const request = original.apply(this, args);
-                const end = request.end;
-                request.end = function (data, ...rest) {
-                    if (typeof data === 'string') {
-                        try {
-                            const payload = JSON.parse(data);
-                            if (payload.messages?.[0]?.content === ${JSON.stringify(sentence)}) {
-                                playtestGlossaryRequests.push(payload.chat_template_kwargs);
-                            }
-                        } catch (_) {}
-                    }
-                    return end.call(this, data, ...rest);
-                };
-                return request;
-            };
-        }
-    })()`);
     return { path, original, modified: lines.join('\n'), context, itemName, sentence, translation, revised };
 }
 
 async function checkGlossaryDialogue(fixture, expectedTranslation, requestIndex) {
     await evaluate('$gameMessage.add(' + JSON.stringify(fixture.sentence) + ')');
-    const args = await waitFor('native dialogue request with glossary context', () => {
-        return evaluate('playtestGlossaryRequests[' + requestIndex + ']');
+    const args = await waitFor('native dialogue request with glossary context', async () => {
+        return (await translationRequests(fixture.sentence))[requestIndex]?.chat_template_kwargs;
     });
     assert.equal(args.context, fixture.context, 'Dialogue request includes the game context');
     assert.deepEqual(args.glossary, [{ source: fixture.itemName, target: expectedTranslation }]);
@@ -207,6 +213,45 @@ async function checkGlossaryDialogue(fixture, expectedTranslation, requestIndex)
     });
     await pressEnter();
     await waitFor('the native glossary dialogue to advance', () => evaluate('!$gameMessage.hasText()'));
+}
+
+async function playDialogueEvent(pages) {
+    const commands = pages.flatMap(page => [
+        { code: 101, indent: 0, parameters: ['', 0, 0, 2, ''] },
+        { code: 401, indent: 0, parameters: [page] }
+    ]);
+    commands.push({ code: 0, indent: 0, parameters: [] });
+    await evaluate('$gameMap._interpreter.setup(' + JSON.stringify(commands) + ', 0)');
+    const rendered = [];
+    for (const source of pages) {
+        rendered.push(await waitFor('English native dialogue page', async () => {
+            const current = await readDialogue();
+            return current?.source === source && english(current.body) && current.body;
+        }));
+        await pressEnter();
+    }
+    await waitFor('the dialogue event to finish', () => evaluate('!$gameMap._interpreter.isRunning() && !$gameMessage.hasText()'));
+    return rendered;
+}
+
+async function checkDialogueHistory() {
+    const older = '北門の時計が止まっていた。';
+    const introduction = 'ミナから連絡があったよ。彼女は私たちより先に宿へ行くって。';
+    const next = '彼女は着いたら部屋で待っているそうだ。';
+    const current = 'もう着いたみたい。部屋で待ってるって。';
+    const withHistory = await playDialogueEvent([older, introduction, next, current]);
+    const [first] = await translationRequests(current);
+    assert(first.chat_template_kwargs.context.includes(introduction));
+    assert(first.chat_template_kwargs.context.includes(next));
+    assert(!first.chat_template_kwargs.context.includes(older));
+    assert.equal(first.messages.length, 1, 'History uses source text as context');
+
+    const [fresh] = await playDialogueEvent([current]);
+    const requests = await translationRequests(current);
+    assert.equal(requests.length, 2, 'Prefetch and display share a key, while a fresh event gets its own request');
+    assert(!requests[1].chat_template_kwargs.context?.includes(introduction));
+    assert(!requests[1].chat_template_kwargs.context?.includes(next));
+    console.log('Same-event history: ' + withHistory.at(-1) + '\nFresh event: ' + fresh);
 }
 
 let fixture;
@@ -222,6 +267,7 @@ try {
             : null;
     })()`));
     await installPaintTrace();
+    if (glossary || history) await traceTranslations();
 
     const titleCommands = await waitFor('title command text', commandPaint);
     if (/new\s*game/iu.test(titleCommands)) await toggle();
@@ -379,7 +425,7 @@ try {
         console.log(engine + ' Esc, inventory, and Options use native English text and controls');
     }
 
-    if (choices || fixture) {
+    if (choices || fixture || history) {
         await pressEscape();
         await waitFor('the menu after closing Options', () => sceneIs('Scene_Menu'));
         await pressEscape();
@@ -389,6 +435,7 @@ try {
         await checkGlossaryDialogue(fixture, fixture.revised, 1);
         console.log('Generated glossary paints in the inventory and reloads for the same native dialogue');
     }
+    if (history) await checkDialogueHistory();
 
     if (choices) {
         await evaluate(`(() => {

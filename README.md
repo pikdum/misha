@@ -101,6 +101,6 @@ From the repository root, run `nix develop` or `direnv allow`. The shell provide
 
 Run `./check.sh` to check formatting, lint and run the tests. Use `oxfmt --write` to format. The installer and extractor tests use synthetic game directories and run with just Node.js 24 via `node --test test/*.test.mjs`.
 
-For rendering and controls, follow [verify-misha](.pi/skills/verify-misha/SKILL.md). It drives real MV and MZ games in temporary copies with fresh NW.js profiles. Keep games, assets, glossaries and screenshots outside this repository.
+For rendering and controls, follow [verify-misha](.agents/skills/verify-misha/SKILL.md). It drives real MV and MZ games in temporary copies with fresh NW.js profiles. Keep games, assets, glossaries and screenshots outside this repository.
 
 [MIT](LICENSE) © pikdum. The license covers this project, not games or models.

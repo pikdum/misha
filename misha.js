@@ -42,7 +42,7 @@
 (function () {
     "use strict";
 
-    const params = PluginManager.parameters("OnDemandTranslation");
+    const params = PluginManager.parameters("misha");
     if (params.enabled === "false" || typeof require !== "function") return;
 
     const hotkey = params.hotkey || "F6";
@@ -50,21 +50,23 @@
     const model = params.model || "plamo-3-translate";
     const sourceLanguage = params.sourceLanguage || "ja";
     const targetLanguage = params.targetLanguage || "en";
+    const japaneseToEnglish = sourceLanguage === "ja" && targetLanguage === "en";
     const dialogueHistory = params.dialogueHistory !== "false";
     const replaceTitleArtwork = params.replaceTitleArtwork === "true";
     const glossaryPath = require("path").join(process.cwd(), "GLOSSARY.md");
-    const cacheKey = JSON.stringify(["OnDemandTranslation:1", endpoint, model, sourceLanguage, targetLanguage]);
-    const toggleKey = "OnDemandTranslation:enabled";
+    const cacheKey = JSON.stringify(["misha:1", endpoint, model, sourceLanguage, targetLanguage]);
+    const toggleKey = "misha:enabled";
     const cache = readCache();
     const jobs = new Map();
     const failed = new Map();
     const changedText = new Set();
-    const sourceScript = {
-        ja: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u,
-        ko: /[\p{Script=Hangul}\p{Script=Han}]/u,
-        "zh-hans": /\p{Script=Han}/u,
-        "zh-hant": /\p{Script=Han}/u
-    }[sourceLanguage] || /\p{Letter}/u;
+    const sourceScript =
+        {
+            ja: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u,
+            ko: /[\p{Script=Hangul}\p{Script=Han}]/u,
+            "zh-hans": /\p{Script=Han}/u,
+            "zh-hant": /\p{Script=Han}/u,
+        }[sourceLanguage] || /\p{Letter}/u;
 
     let enabled = readSetting(toggleKey) !== "false";
     let glossary = readGlossary();
@@ -75,7 +77,7 @@
     function readSetting(key) {
         try {
             return localStorage.getItem(key);
-        } catch (_) {
+        } catch {
             return null;
         }
     }
@@ -83,13 +85,13 @@
     function writeSetting(key, value) {
         try {
             localStorage.setItem(key, value);
-        } catch (_) {}
+        } catch {}
     }
 
     function readCache() {
         try {
             return new Map(JSON.parse(readSetting(cacheKey) || "[]"));
-        } catch (_) {
+        } catch {
             return new Map();
         }
     }
@@ -115,9 +117,14 @@
             throw new Error("Expected Context and Terms sections");
         }
         const context = sections.get("context").join("\n").trim().slice(0, 1200);
-        const [header, divider, ...rows] = sections.get("terms").map(line => line.trim()).filter(Boolean);
-        if (!/^\|\s*Source\s*\|\s*Translation\s*\|$/i.test(header) ||
-            !/^\|\s*:?-{3,}:?\s*\|\s*:?-{3,}:?\s*\|$/.test(divider)) {
+        const [header, divider, ...rows] = sections
+            .get("terms")
+            .map((line) => line.trim())
+            .filter(Boolean);
+        if (
+            !/^\|\s*Source\s*\|\s*Translation\s*\|$/i.test(header) ||
+            !/^\|\s*:?-{3,}:?\s*\|\s*:?-{3,}:?\s*\|$/.test(divider)
+        ) {
             throw new Error("Expected a Source and Translation table");
         }
         const terms = new Map();
@@ -131,32 +138,39 @@
             terms.set(source, target);
         }
         const sources = Array.from(terms.keys()).sort((a, b) => b.length - a.length);
-        const alternatives = sources.map(source => {
+        const alternatives = sources.map((source) => {
             const literal = source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const before = /^[a-z0-9_]/i.test(source) ? "(?<![a-zA-Z0-9_])" : "";
             const after = /[a-z0-9_]$/i.test(source) ? "(?![a-zA-Z0-9_])" : "";
             return before + literal + after;
         });
-        return { context, terms, pattern: alternatives.length ? new RegExp(alternatives.join("|"), "gu") : null };
+        return {
+            context,
+            terms,
+            pattern: alternatives.length ? new RegExp(alternatives.join("|"), "gu") : null,
+        };
     }
 
     function readGlossary(previous) {
-        if (!usesCommonEnglish()) return { context: "", terms: new Map(), pattern: null };
+        const empty = { context: "", terms: new Map(), pattern: null };
+        if (!japaneseToEnglish) return empty;
         try {
             return parseGlossary(require("fs").readFileSync(glossaryPath, "utf8"));
         } catch (error) {
             if (error.code !== "ENOENT") {
-                console.warn("OnDemandTranslation: GLOSSARY.md ignored: " + error.message);
+                console.warn("misha: GLOSSARY.md ignored: " + error.message);
                 if (previous) return previous;
             }
-            return { context: "", terms: new Map(), pattern: null };
+            return empty;
         }
     }
 
     function matchingTerms(text) {
         if (!glossary.pattern) return [];
         const matches = new Set(text.match(glossary.pattern));
-        return Array.from(matches).slice(0, 12).map(source => ({ source, target: glossary.terms.get(source) }));
+        return Array.from(matches)
+            .slice(0, 12)
+            .map((source) => ({ source, target: glossary.terms.get(source) }));
     }
 
     function scheduleRedraw(texts) {
@@ -168,7 +182,7 @@
             changedText.clear();
             if (enabled) {
                 refreshTranslations(changes);
-                refreshDialogueTranslations(changes);
+                refreshDialogueTranslations();
             }
         }, 40);
     }
@@ -190,50 +204,39 @@
         return text.split(boundaries);
     }
 
-    function compose(text, options, awaiting) {
+    function lookup(text, options = {}, waitingFor) {
         if (!enabled || typeof text !== "string") return text;
-        const wholeLabel = options.label && glossary.terms.get(text.trim());
-        if (wholeLabel) return text.replace(text.trim(), () => wholeLabel);
+        if (options.label) {
+            const label = text.trim();
+            const exact = glossary.terms.get(label) || (japaneseToEnglish && commonEnglish.get(label));
+            if (exact) return text.replace(label, () => exact);
+            if (japaneseToEnglish && /^ファイル\s+\d+$/.test(label)) return text.replace("ファイル", "File");
+        }
         if (!sourceScript.test(text)) return text;
         const context = [glossary.context, options.context].filter(Boolean).join("\n");
-        return textParts(text, options.paragraph).map((part, index) => {
-            if (index % 2 || !sourceScript.test(part)) return part;
-            const phrase = part.trim();
-            if (phrase.length > 1200) return part;
-            const known = (options.label && glossary.terms.get(phrase)) ||
-                (usesCommonEnglish() && commonEnglish.get(phrase));
-            if (known) return part.replace(phrase, () => known);
-            const terms = matchingTerms(phrase);
-            const key = JSON.stringify(terms.length ? [phrase, context, terms] : [phrase, context]);
-            if (cache.has(key)) {
-                return part.replace(phrase, () => cache.get(key));
-            }
-            const job = enqueue(key, phrase, context, terms, Boolean(options.priority), text);
-            if (awaiting && job) awaiting.add(job.done);
-            return part;
-        }).join("");
-    }
-
-    function lookup(text, options = {}) {
-        return compose(text, options);
+        return textParts(text, options.paragraph)
+            .map((part, index) => {
+                if (index % 2 || !sourceScript.test(part)) return part;
+                const phrase = part.trim();
+                if (phrase.length > 1200) return part;
+                const known =
+                    (options.label && glossary.terms.get(phrase)) ||
+                    (japaneseToEnglish && commonEnglish.get(phrase));
+                if (known) return part.replace(phrase, () => known);
+                const terms = matchingTerms(phrase);
+                const key = JSON.stringify(terms.length ? [phrase, context, terms] : [phrase, context]);
+                if (cache.has(key)) {
+                    return part.replace(phrase, () => cache.get(key));
+                }
+                const job = enqueue(key, phrase, context, terms, Boolean(options.priority), text);
+                if (waitingFor && job) waitingFor.push(job);
+                return part;
+            })
+            .join("");
     }
 
     function lookupLabel(text, priority = false) {
         return lookup(text, { label: true, priority });
-    }
-
-    async function translateText(text, options = {}) {
-        const awaiting = new Set();
-        const current = compose(text, options, awaiting);
-        if (!awaiting.size) return current;
-
-        let deadline;
-        await Promise.race([
-            Promise.all(awaiting),
-            new Promise(resolve => { deadline = setTimeout(resolve, 2500); })
-        ]);
-        clearTimeout(deadline);
-        return lookup(text, options);
     }
 
     function enqueue(key, phrase, context, terms, priority, original) {
@@ -245,9 +248,7 @@
         }
         if ((failed.get(key) || 0) > Date.now() || jobs.size >= 256) return;
 
-        let finish;
-        const done = new Promise(resolve => { finish = resolve; });
-        const job = { key, phrase, context, terms, priority, originals: new Set([original]), done, finish };
+        const job = { key, phrase, context, terms, priority, originals: new Set([original]) };
         jobs.set(key, job);
         queueMicrotask(runQueue);
         return job;
@@ -255,35 +256,39 @@
 
     async function runQueue() {
         if (requestController || !enabled || !jobs.size) return;
-        const job = Array.from(jobs.values()).find(item => item.priority) || jobs.values().next().value;
+        const job = Array.from(jobs.values()).find((item) => item.priority) || jobs.values().next().value;
         const controller = new AbortController();
         requestController = controller;
         try {
-            const response = await post({
-                model,
-                messages: [{ role: "user", content: job.phrase }],
-                chat_template_kwargs: {
-                    source_lang: sourceLanguage,
-                    target_lang: targetLanguage,
-                    ...(job.context ? { context: job.context } : {}),
-                    ...(job.terms.length ? { glossary: job.terms } : {})
+            const response = await post(
+                {
+                    model,
+                    messages: [{ role: "user", content: job.phrase }],
+                    chat_template_kwargs: {
+                        source_lang: sourceLanguage,
+                        target_lang: targetLanguage,
+                        ...(job.context ? { context: job.context } : {}),
+                        ...(job.terms.length ? { glossary: job.terms } : {}),
+                    },
+                    temperature: 0,
+                    max_tokens: 384,
+                    stop: ["<|plamo:tag|>", "<|plamo:bos|>"],
                 },
-                temperature: 0,
-                max_tokens: 384,
-                stop: ["<|plamo:tag|>", "<|plamo:bos|>"]
-            }, controller.signal);
+                controller.signal,
+            );
             const choice = response.choices?.[0];
             const contents = choice?.message?.content;
             if (choice?.finish_reason !== "stop" || typeof contents !== "string" || !contents.trim()) {
                 throw new Error("Incomplete translation");
             }
-            const translation = contents.trim()
+            const translation = contents
+                .trim()
                 .replace(/[\u0000-\u0009\u000b-\u001f]+/g, " ")
-                .replace(/\\(?=[a-z\[.$|^!><{}\\])/gi, "＼");
+                .replace(/\\(?=[a-z[.$|^!><{}\\])/gi, "＼");
             remember(job.key, translation);
             failed.delete(job.key);
             scheduleRedraw(job.originals);
-        } catch (_) {
+        } catch {
             if (!controller.signal.aborted) {
                 failed.set(job.key, Date.now() + 10000);
                 if (failed.size > 256) failed.delete(failed.keys().next().value);
@@ -291,7 +296,6 @@
         } finally {
             if (jobs.get(job.key) === job) jobs.delete(job.key);
             requestController = undefined;
-            job.finish();
             queueMicrotask(runQueue);
         }
     }
@@ -304,30 +308,37 @@
             }
             const data = JSON.stringify(payload);
             const client = require(url.protocol === "https:" ? "https" : "http");
-            const request = client.request(url.href, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) }
-            }, response => {
-                if (response.statusCode !== 200) {
-                    response.resume();
-                    reject(new Error("HTTP " + response.statusCode));
-                    return;
-                }
-                response.setEncoding("utf8");
-                let body = "";
-                response.on("data", chunk => {
-                    body += chunk;
-                    if (body.length > 256 * 1024) request.destroy(new Error("Response too large"));
-                });
-                response.on("error", reject);
-                response.on("end", () => {
-                    try {
-                        resolve(JSON.parse(body));
-                    } catch (error) {
-                        reject(error);
+            const request = client.request(
+                url.href,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Content-Length": Buffer.byteLength(data),
+                    },
+                },
+                (response) => {
+                    if (response.statusCode !== 200) {
+                        response.resume();
+                        reject(new Error("HTTP " + response.statusCode));
+                        return;
                     }
-                });
-            });
+                    response.setEncoding("utf8");
+                    let body = "";
+                    response.on("data", (chunk) => {
+                        body += chunk;
+                        if (body.length > 256 * 1024) request.destroy(new Error("Response too large"));
+                    });
+                    response.on("error", reject);
+                    response.on("end", () => {
+                        try {
+                            resolve(JSON.parse(body));
+                        } catch (error) {
+                            reject(error);
+                        }
+                    });
+                },
+            );
             const cancel = () => request.destroy(new Error("Translation cancelled"));
             const timeout = setTimeout(() => request.destroy(new Error("Translation timed out")), 12000);
             signal.addEventListener("abort", cancel, { once: true });
@@ -341,92 +352,135 @@
         });
     }
 
-    window.addEventListener("keydown", event => {
-        if (event.key !== hotkey || event.repeat || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        enabled = !enabled;
-        writeSetting(toggleKey, String(enabled));
-        if (!enabled) {
-            requestController?.abort();
-            for (const job of jobs.values()) job.finish();
-            jobs.clear();
-        } else {
-            glossary = readGlossary(glossary);
-            failed.clear();
-        }
-        refreshTranslations();
-        toggleDialogueTranslation();
-    }, true);
+    window.addEventListener(
+        "keydown",
+        (event) => {
+            if (
+                event.key !== hotkey ||
+                event.repeat ||
+                event.isComposing ||
+                event.ctrlKey ||
+                event.altKey ||
+                event.metaKey
+            )
+                return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            enabled = !enabled;
+            writeSetting(toggleKey, String(enabled));
+            if (!enabled) {
+                requestController?.abort();
+                jobs.clear();
+            } else {
+                glossary = readGlossary(glossary);
+                failed.clear();
+            }
+            refreshTranslations();
+            pendingDialogue = new WeakMap();
+            refreshDialogueTranslations();
+        },
+        true,
+    );
 
     const commonEnglish = new Map([
-        ["はい", "Yes"], ["いいえ", "No"],
-        ["戦う", "Fight"], ["逃げる", "Escape"], ["攻撃", "Attack"], ["防御", "Guard"],
-        ["アイテム", "Items"], ["スキル", "Skills"], ["装備", "Equip"], ["ステータス", "Status"],
-        ["並び替え", "Formation"], ["セーブ", "Save"], ["ゲーム終了", "Quit Game"], ["オプション", "Options"],
-        ["武器", "Weapons"], ["防具", "Armor"], ["大事なもの", "Key Items"], ["最強装備", "Optimize"],
-        ["全て外す", "Clear"], ["ニューゲーム", "New Game"], ["コンティニュー", "Continue"],
-        ["タイトルへ", "To Title"], ["やめる", "Cancel"], ["購入する", "Buy"], ["売却する", "Sell"],
-        ["レベル", "Level"], ["ＨＰ", "HP"], ["ＭＰ", "MP"], ["ＴＰ", "TP"], ["経験値", "EXP"], ["Ｇ", "G"],
-        ["最大ＨＰ", "Max HP"], ["最大ＭＰ", "Max MP"], ["攻撃力", "Attack"], ["防御力", "Defense"],
-        ["魔法力", "Magic Attack"], ["魔法防御", "Magic Defense"], ["敏捷性", "Agility"], ["運", "Luck"],
-        ["命中率", "Hit Rate"], ["回避率", "Evasion Rate"], ["現在の経験値", "Current EXP"], ["次の経験値まで", "Next Level"],
-        ["常時ダッシュ", "Always Dash"], ["コマンド記憶", "Remember Commands"], ["タッチUI", "Touch UI"],
-        ["BGM 音量", "BGM Volume"], ["BGS 音量", "BGS Volume"], ["ME 音量", "ME Volume"], ["SE 音量", "SE Volume"],
-        ["持っている数", "Owned"], ["ファイル", "File"], ["オートセーブ", "Autosave"],
+        ["はい", "Yes"],
+        ["いいえ", "No"],
+        ["戦う", "Fight"],
+        ["逃げる", "Escape"],
+        ["攻撃", "Attack"],
+        ["防御", "Guard"],
+        ["アイテム", "Items"],
+        ["スキル", "Skills"],
+        ["装備", "Equip"],
+        ["ステータス", "Status"],
+        ["並び替え", "Formation"],
+        ["セーブ", "Save"],
+        ["ゲーム終了", "Quit Game"],
+        ["オプション", "Options"],
+        ["武器", "Weapons"],
+        ["防具", "Armor"],
+        ["大事なもの", "Key Items"],
+        ["最強装備", "Optimize"],
+        ["全て外す", "Clear"],
+        ["ニューゲーム", "New Game"],
+        ["コンティニュー", "Continue"],
+        ["タイトルへ", "To Title"],
+        ["やめる", "Cancel"],
+        ["購入する", "Buy"],
+        ["売却する", "Sell"],
+        ["レベル", "Level"],
+        ["ＨＰ", "HP"],
+        ["ＭＰ", "MP"],
+        ["ＴＰ", "TP"],
+        ["経験値", "EXP"],
+        ["Ｇ", "G"],
+        ["最大ＨＰ", "Max HP"],
+        ["最大ＭＰ", "Max MP"],
+        ["攻撃力", "Attack"],
+        ["防御力", "Defense"],
+        ["魔法力", "Magic Attack"],
+        ["魔法防御", "Magic Defense"],
+        ["敏捷性", "Agility"],
+        ["運", "Luck"],
+        ["命中率", "Hit Rate"],
+        ["回避率", "Evasion Rate"],
+        ["現在の経験値", "Current EXP"],
+        ["次の経験値まで", "Next Level"],
+        ["常時ダッシュ", "Always Dash"],
+        ["コマンド記憶", "Remember Commands"],
+        ["タッチUI", "Touch UI"],
+        ["BGM 音量", "BGM Volume"],
+        ["BGS 音量", "BGS Volume"],
+        ["ME 音量", "ME Volume"],
+        ["SE 音量", "SE Volume"],
+        ["持っている数", "Owned"],
+        ["ファイル", "File"],
+        ["オートセーブ", "Autosave"],
         ["どのファイルにセーブしますか？", "Which file would you like to save to?"],
-        ["どのファイルをロードしますか？", "Which file would you like to load?"]
+        ["どのファイルをロードしますか？", "Which file would you like to load?"],
     ]);
     const uiTextSources = new WeakMap();
     const drawingRichText = new WeakSet();
     const untranslatedWindows = [
-        Window_Message, Window_ChoiceList, Window_ScrollText, Window_NameEdit, Window_NameInput,
-        typeof Window_NameBox === "function" ? Window_NameBox : null
+        Window_Message,
+        Window_ChoiceList,
+        Window_ScrollText,
+        Window_NameEdit,
+        Window_NameInput,
+        typeof Window_NameBox === "function" ? Window_NameBox : null,
     ].filter(Boolean);
-
-    function usesCommonEnglish() {
-        return sourceLanguage === "ja" && targetLanguage === "en";
-    }
-
-    function lookupUiText(text) {
-        if (!enabled || typeof text !== "string" || !text) return text;
-        const core = text.trim();
-        const exact = glossary.terms.get(core);
-        if (exact) return text.replace(core, () => exact);
-        if (usesCommonEnglish()) {
-            const known = commonEnglish.get(core);
-            if (known) return text.replace(core, () => known);
-            if (/^ファイル\s+\d+$/.test(core)) return text.replace("ファイル", "File");
-        }
-        return lookupLabel(text);
-    }
 
     function rememberUiText(owner, text) {
         if (typeof text !== "string") return;
         const core = text.trim();
-        if (!sourceScript.test(text) && !glossary.terms.has(core) && !(usesCommonEnglish() && text.includes("Ｇ"))) return;
+        if (
+            !sourceScript.test(text) &&
+            !glossary.terms.has(core) &&
+            !(japaneseToEnglish && commonEnglish.has(core))
+        )
+            return;
         let sources = uiTextSources.get(owner);
-        if (!sources) uiTextSources.set(owner, sources = new Set());
+        if (!sources) uiTextSources.set(owner, (sources = new Set()));
         if (sources.size >= 256) sources.delete(sources.values().next().value);
         sources.add(core);
     }
 
     function uiWindow(window) {
-        return !untranslatedWindows.some(klass => window instanceof klass);
+        return !untranslatedWindows.some((klass) => window instanceof klass);
     }
 
     const drawWindowText = Window_Base.prototype.drawText;
     Window_Base.prototype.drawText = function (text, ...args) {
         if (uiWindow(this)) {
             rememberUiText(this, text);
-            text = lookupUiText(text);
+            text = lookupLabel(text);
         }
         return drawWindowText.call(this, text, ...args);
     };
 
     const measureWindowText = Window_Base.prototype.textWidth;
     Window_Base.prototype.textWidth = function (text) {
-        if (!drawingRichText.has(this) && uiWindow(this)) text = lookupUiText(text);
+        if (!drawingRichText.has(this) && uiWindow(this)) text = lookupLabel(text);
         return measureWindowText.call(this, text);
     };
 
@@ -434,28 +488,32 @@
         if (!(window instanceof Window_Help) || /[\\\x1b]/.test(text) || !window.contents) return text;
         window.resetFontSettings();
         const maxWidth = width || window.contents.width - (x || 0) - 8;
-        return text.split("\n").flatMap(line => {
-            const lines = [];
-            let current = "";
-            for (const word of line.split(/\s+/)) {
-                const next = current ? current + " " + word : word;
-                if (current && measureWindowText.call(window, next) > maxWidth) {
-                    lines.push(current);
-                    current = word;
-                } else {
-                    current = next;
+        return text
+            .split("\n")
+            .flatMap((line) => {
+                const lines = [];
+                let current = "";
+                for (const word of line.split(/\s+/)) {
+                    const next = current ? current + " " + word : word;
+                    if (current && measureWindowText.call(window, next) > maxWidth) {
+                        lines.push(current);
+                        current = word;
+                    } else {
+                        current = next;
+                    }
                 }
-            }
-            lines.push(current);
-            return lines;
-        }).join("\n");
+                lines.push(current);
+                return lines;
+            })
+            .join("\n");
     }
 
     function callRichText(window, original, text, args, draw) {
         if (!uiWindow(window) || drawingRichText.has(window)) return original.call(window, text, ...args);
         if (draw) rememberUiText(window, text);
-        const translated = lookupUiText(text);
-        const display = draw && translated !== text ? wrapHelpText(window, translated, args[0], args[2]) : translated;
+        const translated = lookupLabel(text);
+        const display =
+            draw && translated !== text ? wrapHelpText(window, translated, args[0], args[2]) : translated;
         drawingRichText.add(window);
         try {
             return original.call(window, display, ...args);
@@ -481,18 +539,18 @@
         Window_Base.prototype[method] = function (index) {
             const name = original.call(this, index);
             if (uiWindow(this)) rememberUiText(this, name);
-            return lookupUiText(name);
+            return lookupLabel(name);
         };
     }
 
     if (typeof Sprite_Name === "function") {
         const spriteName = Sprite_Name.prototype.name;
         Sprite_Name.prototype.name = function () {
-            return lookupUiText(spriteName.call(this));
+            return lookupLabel(spriteName.call(this));
         };
     }
 
-    function withTranslatedBitmap(bitmap, draw, translate = lookupUiText) {
+    function withTranslatedBitmap(bitmap, draw, translate = lookupLabel) {
         if (!bitmap) return draw();
         const hadOwn = Object.hasOwn(bitmap, "drawText");
         const original = bitmap.drawText;
@@ -511,10 +569,11 @@
         if (!klass) continue;
         const drawName = klass.prototype.drawName;
         klass.prototype.drawName = function (battler) {
-            const translateName = text => text.replace(/^(.*)(  Lv\..+)$/s, (_, name, level) => {
-                rememberUiText(this, name);
-                return lookupUiText(name) + level;
-            });
+            const translateName = (text) =>
+                text.replace(/^(.*)(  Lv\..+)$/s, (_, name, level) => {
+                    rememberUiText(this, name);
+                    return lookupLabel(name) + level;
+                });
             return withTranslatedBitmap(this.bitmap, () => drawName.call(this, battler), translateName);
         };
     }
@@ -544,15 +603,18 @@
                 const originalLabel = labelText.call(this);
                 rememberUiText(this, originalLabel);
                 rememberUiText(this, source);
-                const translatedLabel = lookupUiText(originalLabel);
+                const translatedLabel = lookupLabel(originalLabel);
                 if (label !== translatedLabel) {
                     label = translatedLabel;
                     this.refreshLabel();
-                    this._textLayer.mask?.clear()
-                        .beginFill(0xffffff).drawRect(0, 0, this.textAreaWidth(), this.textHeight()).endFill();
+                    this._textLayer.mask
+                        ?.clear()
+                        .beginFill(0xffffff)
+                        .drawRect(0, 0, this.textAreaWidth(), this.textHeight())
+                        .endFill();
                     this.refreshText();
                 }
-                setText.call(this, lookupUiText(source));
+                setText.call(this, lookupLabel(source));
             };
             hud.refresh();
             return result;
@@ -566,7 +628,7 @@
 
     function drawTitleArtworkCaption(scene) {
         const title = $dataSystem.gameTitle;
-        const translated = lookupUiText(title);
+        const translated = lookupLabel(title);
         if (replaceTitleArtwork && scene._backSprite2) scene._backSprite2.visible = translated === title;
         if (translated === title) return;
         const bitmap = scene._gameTitleSprite.bitmap;
@@ -586,9 +648,12 @@
     function refreshTranslations(changedTexts) {
         const scene = SceneManager._scene;
         if (!scene) return;
-        const changes = changedTexts && new Set(Array.from(changedTexts, text => text.trim()));
-        if (scene instanceof Scene_Title && scene._gameTitleSprite &&
-            (!changes || changes.has($dataSystem.gameTitle.trim()))) {
+        const changes = changedTexts && new Set(Array.from(changedTexts, (text) => text.trim()));
+        if (
+            scene instanceof Scene_Title &&
+            scene._gameTitleSprite &&
+            (!changes || changes.has($dataSystem.gameTitle.trim()))
+        ) {
             scene._gameTitleSprite.bitmap.clear();
             if ($dataSystem.optDrawTitle) scene.drawGameTitle();
             else drawTitleArtworkCaption(scene);
@@ -596,19 +661,18 @@
         const children = [...(scene._windowLayer?.children || []), ...scene.children];
         for (const child of children) {
             const sources = uiTextSources.get(child);
-            if (!sources || (changes && !Array.from(sources).some(text => changes.has(text)))) continue;
+            if (!sources || (changes && !Array.from(sources).some((text) => changes.has(text)))) continue;
             if (!child.destroyed && typeof child.refresh === "function") child.refresh();
         }
     }
 
-    const pendingDialogue = new WeakMap();
+    let pendingDialogue = new WeakMap();
     const drawnDialogue = new WeakMap();
     const originalSpeakerNames = new WeakMap();
     const drawnChoiceLabels = new WeakMap();
     const recentPagesByInterpreter = new WeakMap();
     const precedingPagesByQueue = new WeakMap();
     let messageTextForDrawing;
-    let dialogueGeneration = 0;
 
     const originalAllText = Game_Message.prototype.allText;
     Game_Message.prototype.allText = function () {
@@ -635,38 +699,48 @@
 
     function dialogueOptions(message, scrolling) {
         const previousPages = scrolling ? undefined : precedingPagesByQueue.get(message._texts);
-        return { context: dialogueContext(message.speakerName?.(), previousPages), priority: true, paragraph: !scrolling };
+        return {
+            context: dialogueContext(message.speakerName?.(), previousPages),
+            priority: true,
+            paragraph: !scrolling,
+        };
     }
 
     function wrapMessage(window, text, scrolling) {
         window.resetFontSettings();
         const startX = scrolling ? 16 : window.newLineX({ rtl: false });
         const contentsWidth = window._reservedRect
-            ? window._reservedRect.width - window.padding * 2 : window.contentsWidth();
+            ? window._reservedRect.width - window.padding * 2
+            : window.contentsWidth();
         const maxWidth = Math.max(100, contentsWidth - startX - 4);
         const layoutCodes = /\x1b(?:[a-z]+(?:\[[^\]\r\n]*\])?|[$.|^!><{}\\])/gi;
         function widthOf(line) {
             const expanded = window.convertEscapeCharacters(line);
             const icons = expanded.match(/\x1bi\[\d+\]/gi)?.length || 0;
-            return window.textWidth(expanded.replace(layoutCodes, ""))
-                + icons * ((ImageManager.iconWidth || Window_Base._iconWidth || 32) + 4);
+            return (
+                window.textWidth(expanded.replace(layoutCodes, "")) +
+                icons * ((ImageManager.iconWidth || Window_Base._iconWidth || 32) + 4)
+            );
         }
-        return text.split(/(\r?\n|\f)/).map(line => {
-            if (/^[\r\n\f]$|^\r\n$/.test(line)) return line;
-            const words = line.trim().split(/\s+/);
-            let row = words.shift();
-            const rows = [];
-            for (const word of words) {
-                const next = row + " " + word;
-                if (widthOf(next) > maxWidth && widthOf(row) > 0) {
-                    rows.push(row);
-                    row = word;
-                } else {
-                    row = next;
+        return text
+            .split(/(\r?\n|\f)/)
+            .map((line) => {
+                if (/^[\r\n\f]$|^\r\n$/.test(line)) return line;
+                const words = line.trim().split(/\s+/);
+                let row = words.shift();
+                const rows = [];
+                for (const word of words) {
+                    const next = row + " " + word;
+                    if (widthOf(next) > maxWidth && widthOf(row) > 0) {
+                        rows.push(row);
+                        row = word;
+                    } else {
+                        row = next;
+                    }
                 }
-            }
-            return rows.concat(row).join("\n");
-        }).join("");
+                return rows.concat(row).join("\n");
+            })
+            .join("");
     }
 
     function splitScrollingText(text) {
@@ -688,17 +762,12 @@
 
     function getDialogue(window, message, source, options, scrolling) {
         const existing = pendingDialogue.get(window);
-        if (existing?.queue === message._texts && existing.source === source
-            && existing.generation === dialogueGeneration) return existing;
+        if (existing?.queue === message._texts && existing.source === source) return existing;
 
         const blocks = scrolling ? splitScrollingText(source) : [source];
-        const record = {
-            source, options, queue: message._texts, generation: dialogueGeneration,
-            deadline: Date.now() + 2500, ready: false, blocks
-        };
+        const record = { source, queue: message._texts, deadline: Date.now() + 2500, waitingFor: [], blocks };
         pendingDialogue.set(window, record);
-
-        translateText(blocks[0], options).then(() => { record.ready = true; });
+        lookup(blocks[0], options, record.waitingFor);
         for (const block of blocks.slice(1)) lookup(block, { ...options, priority: false });
         if (!scrolling) {
             if (message.speakerName?.()) lookupLabel(message.speakerName());
@@ -717,14 +786,22 @@
             let rendered = source;
             if (enabled && source) {
                 const record = getDialogue(this, message, source, options, scrolling);
-                if (!record.ready && Date.now() < record.deadline) {
+                if (
+                    Date.now() < record.deadline &&
+                    record.waitingFor.some((job) => jobs.get(job.key) === job)
+                ) {
                     // The message update loop calls startMessage again in the same frame.
                     if (!scrolling) this.startWait(1);
                     return;
                 }
-                rendered = record.blocks.map((block, index) => lookup(block, {
-                    ...options, priority: index === 0
-                })).join("\n");
+                rendered = record.blocks
+                    .map((block, index) =>
+                        lookup(block, {
+                            ...options,
+                            priority: index === 0,
+                        }),
+                    )
+                    .join("\n");
                 if (rendered !== source) rendered = wrapMessage(this, rendered, scrolling);
             }
             drawnDialogue.set(this, { source, options, rendered, queue: message._texts });
@@ -754,8 +831,11 @@
         const pages = prior && prior.mapId === mapId ? prior.pages : [];
         precedingPagesByQueue.set(message._texts, pages);
 
-        const plain = textParts(source, true).filter((_, index) => index % 2 === 0).join("")
-            .replace(/\s+/g, " ").trim();
+        const plain = textParts(source, true)
+            .filter((_, index) => index % 2 === 0)
+            .join("")
+            .replace(/\s+/g, " ")
+            .trim();
         if (!sourceScript.test(plain)) return pages;
         const speaker = message.speakerName?.();
         const page = (speaker ? "[" + speaker + "] " : "") + plain.slice(-160);
@@ -788,7 +868,7 @@
     };
 
     const originalChoiceName = Window_ChoiceList.prototype.commandName;
-    Window_ChoiceList.prototype.commandName = function (index) {
+    Window_ChoiceList.prototype.commandName = function () {
         const name = originalChoiceName.apply(this, arguments);
         return lookupLabel(name, true);
     };
@@ -810,12 +890,15 @@
     const originalChoiceStart = Window_ChoiceList.prototype.start;
     Window_ChoiceList.prototype.start = function () {
         const result = originalChoiceStart.apply(this, arguments);
-        drawnChoiceLabels.set(this, this._list.map((_, index) => this.commandName(index)));
+        drawnChoiceLabels.set(
+            this,
+            this._list.map((_, index) => this.commandName(index)),
+        );
         return result;
     };
 
-    const originalSetSpeakerName = typeof Window_NameBox === "undefined"
-        ? null : Window_NameBox.prototype.setName;
+    const originalSetSpeakerName =
+        typeof Window_NameBox === "undefined" ? null : Window_NameBox.prototype.setName;
     if (originalSetSpeakerName) {
         Window_NameBox.prototype.setName = function (name) {
             originalSpeakerNames.set(this, name);
@@ -828,15 +911,16 @@
         const rendered = candidate === record.source ? candidate : wrapMessage(window, candidate, false);
         if (rendered === record.rendered) return;
         const textHeight = window.lineHeight();
-        const fits = text => !/[\f]|\\(?:[{}]|FS)/i.test(text)
-            && !Utils.containsArabic?.(text)
-            && text.split("\n").length * textHeight <= window.contentsHeight();
+        const fits = (text) =>
+            !/[\f]|\\(?:[{}]|FS)/i.test(text) &&
+            !Utils.containsArabic?.(text) &&
+            text.split("\n").length * textHeight <= window.contentsHeight();
         if (!fits(record.rendered) || !fits(rendered)) return;
 
         const x = window.newLineX({ rtl: false });
         const width = window.contentsWidth() - x;
         window.contents.clearRect(x, 0, width, window.contentsHeight());
-        const paintText = rendered.replace(/\\(?:\\|[$.|^!><])/g, code => code === "\\\\" ? code : "");
+        const paintText = rendered.replace(/\\(?:\\|[$.|^!><])/g, (code) => (code === "\\\\" ? code : ""));
         Window_Base.prototype.drawTextEx.call(window, paintText, x, 0, width);
         record.rendered = rendered;
     }
@@ -845,7 +929,9 @@
         const record = drawnDialogue.get(window);
         if (record?.queue !== $gameMessage._texts || !window._text || !$gameMessage.scrollMode()) return;
         const candidate = enabled
-            ? splitScrollingText(record.source).map(text => lookup(text, { priority: false })).join("\n")
+            ? splitScrollingText(record.source)
+                  .map((text) => lookup(text, { priority: false }))
+                  .join("\n")
             : record.source;
         const rendered = candidate === record.source ? candidate : wrapMessage(window, candidate, true);
         if (rendered === record.rendered) return;
@@ -874,7 +960,11 @@
         if (choice?.active) {
             const labels = choice._list.map((_, index) => choice.commandName(index));
             const previous = drawnChoiceLabels.get(choice);
-            if (!previous || labels.length !== previous.length || labels.some((label, i) => label !== previous[i])) {
+            if (
+                !previous ||
+                labels.length !== previous.length ||
+                labels.some((label, i) => label !== previous[i])
+            ) {
                 choice.updatePlacement();
                 choice.placeCancelButton?.();
                 if (choice.textSizeEx) choice.createContents();
@@ -896,14 +986,13 @@
         }
 
         const record = drawnDialogue.get(window);
-        if (record?.queue === $gameMessage._texts && window.isOpen() && !window._textState
-            && (window.pause || choice?.active)) {
+        if (
+            record?.queue === $gameMessage._texts &&
+            window.isOpen() &&
+            !window._textState &&
+            (window.pause || choice?.active)
+        ) {
             redrawSettledMessage(window, record);
         }
-    }
-
-    function toggleDialogueTranslation() {
-        dialogueGeneration++;
-        refreshDialogueTranslations();
     }
 })();

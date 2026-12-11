@@ -1,58 +1,78 @@
-# RPG Maker translation
+# misha
 
-Press **F6** to switch between the original language and English in RPG Maker MV or MZ. The plugin translates the game's native title, dialogue, speaker names, choices, menus, and item descriptions in NW.js. It remembers your setting and caches translations for each game.
+Translate Japanese RPG Maker MV and MZ games into English as you play. misha uses a local [PLaMo 3 Translate](https://huggingface.co/pfnet/plamo-3-translate-31b-GGUF) model and draws text in the game's own windows. Press **F6** to switch languages.
 
-Common Japanese menu labels switch immediately. Uncached text can take a moment. If the server is unavailable, you can keep playing in the original language. If a dialogue page is still being drawn when you press F6, the next page opens in the selected language.
+## Play
 
-Text baked into images or videos stays part of the artwork. For a title rendered as artwork, the plugin adds the translated title to the foreground. If the second title image contains the Japanese logo, set `parameters.replaceTitleArtwork` to `"true"` to hide that layer in English mode.
+You need an extracted desktop game, a recent [NW.js](https://nwjs.io/) runtime, and [llama.cpp](https://github.com/ggml-org/llama.cpp). Use Node.js or Nix to install the plugin. There's no build step.
 
-## Start the translation server
-
-Run PLaMo 3 Translate 8B with llama.cpp and keep the server running while you play. Use `--n-gpu-layers auto --fit-target 8192` to let llama.cpp fit the model while targeting 8 GiB of free VRAM.
+### 1. Start the translation server
 
 ```sh
-llama-server \
-	-hf pfnet/plamo-3-translate-8b-GGUF:Q4_K_M \
-	--host 127.0.0.1 --port 18080 --alias plamo-3-translate \
-	--ctx-size 2048 --parallel 1 --n-gpu-layers auto --fit-target 8192 \
-	--jinja --no-prefill-assistant
+llama-server -hf pfnet/plamo-3-translate-31b-GGUF:Q3_K_M \
+  --host 127.0.0.1 --port 18080 \
+  --alias plamo-3-translate,plamo-3-translate-31b-q3 \
+  --ctx-size 2048 --parallel 1 --ubatch-size 256 \
+  --fit-target 3072 --jinja --no-prefill-assistant
 ```
 
-For CPU-only inference, set `ROCR_VISIBLE_DEVICES=-1` and replace the GPU options with `--device none --n-gpu-layers 0 --no-op-offload --threads 4`.
+Wait for the model to load and leave the server running. The 31B model gave better translations in playtests. For a smaller, faster option, substitute `pfnet/plamo-3-translate-8b-GGUF:Q4_K_M` and use just `--alias plamo-3-translate`.
 
-## Install the plugin and play
+### 2. Install and launch
 
-1. Extract the game. Find the directory that contains its `package.json`.
-2. From this repository, run `nix run .#install -- "/path/to/game"`. With Node.js installed, you can also run `node install.mjs "/path/to/game"`.
-3. Change to the game directory and run `nw .`.
-4. Press **F6** anywhere in the game to switch languages. Translation is on by default.
-
-The installer puts the plugin in `js/plugins` or `www/js/plugins`. It saves the original registry as `plugins.js.before-local-translation`. If the NW.js manifest lacks a name, the installer supplies one and backs up the original. Run the same installer again to update an existing copy.
-
-## Generate a glossary
-
-Run this once for an extracted game. Pass the directory that contains its `package.json`.
+Close the game. From this repository, point the installer at the folder containing the game's `package.json`. For MV, that's usually the parent of `www`.
 
 ```sh
-nix run .#generate-glossary -- "/path/to/game"
+GAME="/path/to/game"
+node install.mjs "$GAME"  # or: nix run .#install -- "$GAME"
+cd "$GAME"
+nw .
 ```
 
-With Node.js installed, you can also run `node generate-glossary.mjs "/path/to/game"`. Add `--synopsis-url "https://…"` to use a store page's description metadata, or `--synopsis "…"` to supply the premise yourself. By default, the generator uses `codex` from your `PATH` to send the extracted terms, selected dialogue, and synopsis to its configured model provider. Use `--model` to select a Codex model. To use another provider, pass `--draft-command` with the path to an executable that reads the JSON game evidence from stdin and returns JSON with `context` and a `terms` array of `{ "source": "…", "target": "…" }` objects.
+The installer copies `misha.js` into `js/plugins` or `www/js/plugins` and enables it in `plugins.js`. It adds a name to `package.json` if missing. It keeps the first version of each changed registry or manifest with a `.before-misha` suffix. Rerun the installer to update without resetting your settings.
 
-The generator writes `GLOSSARY.md` beside `package.json` and preserves an existing file. During play the plugin reads the `Context` section and the `Source` and `Translation` columns under `Terms`. Matching terms guide PLaMo inside dialogue and appear directly when a label exactly matches the source term. Requests during play go to your configured translation endpoint.
+Translation starts on. misha remembers your F6 setting and caches translations locally. New dialogue can take a moment. If the server is unavailable, the original text remains playable. Common menu labels work even offline, so check a new line of dialogue to confirm the model is running.
 
-To correct a name or item, edit its row. Press **F6** twice to turn translation off and back on. The plugin rereads the glossary and requests a fresh translation when the applicable terms or context have changed.
+## Optional: give the model a glossary
 
-## Change the settings
+Ask your agent to follow [misha-glossary](.agents/skills/misha-glossary/SKILL.md) with the game folder, or write `GLOSSARY.md` yourself beside the game's `package.json`:
 
-With the game closed, open `js/plugins.js` or `www/js/plugins.js` and find the `OnDemandTranslation` entry. Set `parameters.enabled` to `"false"` to stop the plugin from loading.
+```md
+## Context
 
-Set `parameters.endpoint` to the full chat completions URL. The default is `http://127.0.0.1:18080/v1/chat/completions`. Set `parameters.model` to the server's model alias. Change `parameters.hotkey`, `parameters.sourceLanguage`, or `parameters.targetLanguage` to adjust the shortcut or language pair.
+Mika runs the island ferry. She speaks formally to passengers.
 
-Dialogue requests can include the two preceding source pages from the same event. Set `parameters.dialogueHistory` to `"false"` to turn this off for a game.
+## Terms
 
-## Run the playtest
+| Source | Translation      |
+| ------ | ---------------- |
+| ミカ   | Mika             |
+| 星見港 | Starwatch Harbor |
+```
 
-Start a fresh game with the NW.js SDK and enable the debugger with `--remote-debugging-port=9229`. If the game manifest includes `--disable-devtools`, remove that flag from the playtest copy. Run `node test/playtest.mjs 9229` with Node.js 22 or later.
+To inspect the evidence yourself, run `node extract.mjs "$GAME"` or `nix run .#extract -- "$GAME"` from this repository. It prints JSON with names, descriptions and sample dialogue. It never calls a model or writes to the game. A hosted agent may send that evidence to its provider.
 
-The playtest uses the opening scenes from the two supplied games. Add `--choices` to exercise choice branches and scrolling text, or `--history` to check that dialogue context resets between events. With a generated glossary in a disposable game copy, use `--glossary` to check that an edit takes effect via F6. With an unavailable endpoint and a fresh NW.js profile, use `--offline` to check the original-language fallback.
+Keep the context short. misha sends it with up to 12 distinct terms found in the current text. Longer matches at the same position win. An exact label uses your translation directly. Dialogue can also include the two previous source pages from the same event. After editing, switch translation off and back on with **F6** to reload.
+
+## Settings and limits
+
+With the game closed, edit `parameters` in the `misha` entry of `js/plugins.js` or `www/js/plugins.js`. Use string values. Add missing keys as needed.
+
+- `endpoint` defaults to `http://127.0.0.1:18080/v1/chat/completions`. Set `model` to the server alias (default `plamo-3-translate`). The server must understand PLaMo's translation template. A remote endpoint receives game text and context.
+- `hotkey` defaults to `F6`. Set `enabled` to `"false"` to disable the plugin, or `dialogueHistory` to `"false"` to omit previous pages.
+- `sourceLanguage` and `targetLanguage` default to `ja` and `en`. The glossary and built-in menu translations only apply to this pair.
+- `replaceTitleArtwork` set to `"true"` hides the second title layer when showing a translated title. Use it only if that layer is the logo.
+
+misha handles dialogue, speaker names, choices, scrolling text, menus and item descriptions. Custom interfaces can bypass the standard windows. Text baked into images or videos stays unchanged. Old bundled NW.js versions may not support the plugin. Browser deployments aren't supported.
+
+To uninstall, remove the `misha` entry and its plugin file. Restore backups only if you haven't made other changes since installing.
+
+## Development
+
+From the repository root, run `nix develop` or `direnv allow`. The shell provides Node.js 24, Oxfmt and Oxlint. On Linux it also includes the NW.js SDK and `setsid` for playtests.
+
+Run `./check.sh` to check formatting, lint and run the tests. Use `oxfmt --write` to format. The installer and extractor tests use synthetic game directories and run with just Node.js 24 via `node --test test/*.test.mjs`.
+
+For rendering and controls, follow [verify-misha](.pi/skills/verify-misha/SKILL.md). It drives real MV and MZ games in temporary copies with fresh NW.js profiles. Keep games, assets, glossaries and screenshots outside this repository.
+
+[MIT](LICENSE) © pikdum. The license covers this project, not games or models.

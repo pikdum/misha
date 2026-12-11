@@ -1,0 +1,8 @@
+{
+  "overrides": [
+    {
+      "files": ["misha.js"],
+      "rules": { "no-control-regex": "off" }
+    }
+  ]
+}

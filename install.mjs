@@ -3,16 +3,16 @@ import { copyFile, mkdir, readFile, realpath, rename, stat, unlink, writeFile } 
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
-const pluginName = "OnDemandTranslation";
+const pluginName = "misha";
 const pluginFile = new URL(`./${pluginName}.js`, import.meta.url);
 const layouts = [
     { engine: "MZ", script: "js/rmmz_objects.js", directory: "js" },
     { engine: "MV", script: "www/js/rpg_objects.js", directory: "www/js" },
-    { engine: "MV", script: "js/rpg_objects.js", directory: "js" }
+    { engine: "MV", script: "js/rpg_objects.js", directory: "js" },
 ];
 
 async function isFile(path) {
-    const info = await stat(path).catch(error => {
+    const info = await stat(path).catch((error) => {
         if (error.code !== "ENOENT") throw error;
     });
     return info?.isFile() ?? false;
@@ -27,7 +27,7 @@ async function findLayout(root) {
 
 function registerPlugin(registry) {
     const match = registry.match(
-        /^(\s*(?:\/\/[^\r\n]*[\r\n]+\s*)*var\s+\$plugins\s*=\s*)(\[[\s\S]*\])(\s*;\s*)$/
+        /^(\s*(?:\/\/[^\r\n]*[\r\n]+\s*)*var\s+\$plugins\s*=\s*)(\[[\s\S]*\])(\s*;\s*)$/,
     );
     if (!match) {
         throw new Error("Expected an RPG Maker generated plugins.js with a JSON $plugins array.");
@@ -35,7 +35,7 @@ function registerPlugin(registry) {
 
     const [, prefix, array, suffix] = match;
     const plugins = JSON.parse(array);
-    const existing = plugins.find(plugin => plugin?.name === pluginName);
+    const existing = plugins.find((plugin) => plugin?.name === pluginName);
     if (existing?.status === true) return registry;
     if (existing) {
         existing.status = true;
@@ -50,18 +50,18 @@ function registerPlugin(registry) {
                 endpoint: "http://127.0.0.1:18080/v1/chat/completions",
                 model: "plamo-3-translate",
                 sourceLanguage: "ja",
-                targetLanguage: "en"
-            }
+                targetLanguage: "en",
+            },
         });
     }
     const newline = registry.includes("\r\n") ? "\r\n" : "\n";
-    const entries = plugins.map(plugin => JSON.stringify(plugin)).join(`,${newline}`);
+    const entries = plugins.map((plugin) => JSON.stringify(plugin)).join(`,${newline}`);
     return `${prefix}[${newline}${entries}${newline}]${suffix}`;
 }
 
 async function replaceFile(path, contents, original) {
     if (original) {
-        await copyFile(path, `${path}.before-local-translation`, constants.COPYFILE_EXCL).catch(error => {
+        await copyFile(path, `${path}.before-misha`, constants.COPYFILE_EXCL).catch((error) => {
             if (error.code !== "EEXIST") throw error;
         });
     }
@@ -71,7 +71,7 @@ async function replaceFile(path, contents, original) {
         await writeFile(staged, contents, { flag: "wx" });
         await rename(staged, path);
     } finally {
-        await unlink(staged).catch(error => {
+        await unlink(staged).catch((error) => {
             if (error.code !== "ENOENT") throw error;
         });
     }
@@ -85,7 +85,7 @@ async function install(argument) {
     const [registry, manifestText, plugin] = await Promise.all([
         readFile(registryPath, "utf8"),
         readFile(manifestPath, "utf8"),
-        readFile(pluginFile)
+        readFile(pluginFile),
     ]);
     const manifest = JSON.parse(manifestText.replace(/^\uFEFF/, ""));
     if (typeof manifest?.main !== "string" || !manifest.main.trim()) {
@@ -96,7 +96,7 @@ async function install(argument) {
     const destination = join(root, layout.directory, "plugins");
     await mkdir(destination, { recursive: true });
     const destinationFile = join(destination, `${pluginName}.js`);
-    const installedPlugin = await readFile(destinationFile).catch(error => {
+    const installedPlugin = await readFile(destinationFile).catch((error) => {
         if (error.code !== "ENOENT") throw error;
     });
     if (!installedPlugin?.equals(plugin)) {

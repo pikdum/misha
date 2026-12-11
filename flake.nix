@@ -46,9 +46,11 @@
               ''
             );
           };
+          install = nodeApp "install" "Install the translation plugin into an extracted game";
         in
         {
-          install = nodeApp "install" "Install the translation plugin into an extracted game";
+          inherit install;
+          default = install;
           extract = nodeApp "extract" "Print local game evidence for a misha glossary";
         }
       );

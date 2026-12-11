@@ -7,7 +7,7 @@ description: Verify misha in a real RPG Maker MV or MZ game with NW.js. Use afte
 
 Use Linux, Bash, setsid, Node 24, a display (Xvfb works) and a current NW.js SDK. Run from the repository root. Set `NW` to the SDK binary if it isn't called `nw`. Set `GAME` to a trusted, extracted **Code1_111** (MZ) or **おかしな天使と最弱悪魔1.01** (MV) directory. Neither game ships here. Use stock plugins and default misha settings. NW.js runs the game's JavaScript with filesystem access. A temporary copy is not a sandbox.
 
-Start the local 31B server from the [README](../../../README.md) unless testing offline. Use the [feature map](features/README.md) to choose checks. For a full run, prepare a [glossary](../misha-glossary/SKILL.md) with the [test item](features/glossary.md).
+Start the local 31B server from the [README](../../../README.md) unless testing offline. Use the [feature map](features/README.md) to choose checks. For a full run, use the [README glossary prompt](../../../README.md#optional-give-the-model-a-glossary) and include the [test item](features/glossary.md).
 
 ## Doctor
 

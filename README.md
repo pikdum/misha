@@ -28,7 +28,7 @@ nix run github:pikdum/misha -- "$GAME"
 cd "$GAME" && nw .
 ```
 
-Without Nix, download [install.mjs](https://raw.githubusercontent.com/pikdum/misha/main/install.mjs) and [misha.js](https://raw.githubusercontent.com/pikdum/misha/main/misha.js) into the same folder. From that folder, run `node install.mjs "$GAME"` instead of the Nix command.
+Without Nix, download [install.mjs](https://raw.githubusercontent.com/pikdum/misha/main/src/install.mjs) and [misha.js](https://raw.githubusercontent.com/pikdum/misha/main/src/misha.js) into the same folder. From that folder, run `node install.mjs "$GAME"` instead of the Nix command.
 
 The installer copies `misha.js` into `js/plugins` or `www/js/plugins` and enables it in `plugins.js`. It adds a name to `package.json` if missing. It keeps the first version of each changed registry or manifest with a `.before-misha` suffix. Rerun the installer to update without resetting your settings.
 
@@ -57,13 +57,14 @@ A few short sentences in English about the setting and how characters speak.
 | --- | --- |
 
 Add one row per main character, named place, key item or recurring ambiguous term.
-Copy the Japanese exactly. Use short, consistent English translations. Skip
-control codes, duplicates and full dialogue lines. Check the file against the
-source, then report its path, term count and any uncertain readings separately.
+Copy each Japanese source exactly and use it only once. Use short, consistent
+English translations. Skip control codes, embedded pipes and full dialogue lines.
+Check the file against the source, then report its path, term count and any
+uncertain readings separately.
 Only write GLOSSARY.md. Don't launch the game.
 ```
 
-The extractor reads game data locally. It doesn't call a model or change any files. To see what the agent will read, run `nix run github:pikdum/misha#extract -- "$GAME"`. Without Nix, download [extract.mjs](https://raw.githubusercontent.com/pikdum/misha/main/extract.mjs) and substitute `node /path/to/extract.mjs "$GAME"`.
+The extractor reads game data locally. It doesn't call a model or change any files. To see what the agent will read, run `nix run github:pikdum/misha#extract -- "$GAME"`. Without Nix, download [extract.mjs](https://raw.githubusercontent.com/pikdum/misha/main/src/extract.mjs) and substitute `node /path/to/extract.mjs "$GAME"`.
 
 You can also write `GLOSSARY.md` yourself:
 
@@ -99,7 +100,7 @@ To uninstall, remove the `misha` entry and its plugin file. Restore backups only
 
 From the repository root, run `nix develop` or `direnv allow`. The shell provides Node.js 24, Oxfmt and Oxlint. On Linux it also includes the NW.js SDK and `setsid` for playtests.
 
-Run `./check.sh` to check formatting, lint and run the tests. Use `oxfmt --write` to format. The installer and extractor tests use synthetic game directories and run with just Node.js 24 via `node --test test/*.test.mjs`.
+Run `test/check.sh` to check formatting, lint and run the tests. Use `oxfmt --write` to format. The installer and extractor tests use synthetic game directories and run with just Node.js 24 via `node --test test/*.test.mjs`.
 
 For rendering and controls, follow [verify-misha](.agents/skills/verify-misha/SKILL.md). It drives real MV and MZ games in temporary copies with fresh NW.js profiles. Keep games, assets, glossaries and screenshots outside this repository.
 

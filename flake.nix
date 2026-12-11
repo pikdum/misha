@@ -42,7 +42,7 @@
             meta.description = description;
             program = toString (
               pkgs.writeShellScript name ''
-                exec ${pkgs.lib.getExe' pkgs.nodejs-slim "node"} ${self}/${name}.mjs "$@"
+                exec ${pkgs.lib.getExe' pkgs.nodejs-slim "node"} ${self}/src/${name}.mjs "$@"
               ''
             );
           };

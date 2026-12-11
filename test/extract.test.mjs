@@ -26,7 +26,7 @@ for (const prefix of ["", "www/"]) {
         }
         save("Map001", scene("山", "", "【レイ】", "またね。"));
         save("Map002", scene("海", "ミカ", "\\C[4]おはよう。\\!", "いい天気。"));
-        const output = execFileSync(process.execPath, ["extract.mjs", root], { encoding: "utf8" });
+        const output = execFileSync(process.execPath, ["src/extract.mjs", root], { encoding: "utf8" });
         const { candidates, scenes } = JSON.parse(output);
         assert.deepEqual(scenes, [
             { map: "海", speaker: "ミカ", text: "おはよう。 いい天気。" },

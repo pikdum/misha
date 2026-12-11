@@ -16,7 +16,7 @@ function game(t, directory, engine) {
         manifest,
         JSON.stringify({ main: directory === "www/js" ? "www/index.html" : "index.html" }),
     );
-    const install = () => execFileSync(process.execPath, ["install.mjs", root], { stdio: "pipe" });
+    const install = () => execFileSync(process.execPath, ["src/install.mjs", root], { stdio: "pipe" });
     return { manifest, js, registry: join(js, "plugins.js"), install };
 }
 
@@ -45,7 +45,7 @@ for (const [directory, engine] of [
         const plugin = join(js, "plugins", "misha.js");
         writeFileSync(plugin, "old version");
         install();
-        assert.equal(read(plugin), read("misha.js"));
+        assert.equal(read(plugin), read("src/misha.js"));
         assert.equal(read(registry), customized);
         assert.equal(read(registry + ".before-misha"), original);
         assert.equal(read(manifest + ".before-misha"), before);

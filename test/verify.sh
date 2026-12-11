@@ -19,7 +19,7 @@ if [[ -n $(find "$work/game" -type l -print -quit) ]]; then
     echo 'Use an extracted copy without symlinks.' >&2
     exit 1
 fi
-node install.mjs "$work/game"
+node src/install.mjs "$work/game"
 node --input-type=module - "$work/game" "$@" <<'JS'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

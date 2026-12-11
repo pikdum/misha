@@ -1,7 +1,7 @@
 {
   "overrides": [
     {
-      "files": ["misha.js"],
+      "files": ["src/misha.js"],
       "rules": { "no-control-regex": "off" }
     }
   ]

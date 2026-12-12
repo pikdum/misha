@@ -461,6 +461,7 @@
         ["戦う", "Fight"],
         ["逃げる", "Escape"],
         ["攻撃", "Attack"],
+        ["【説明】", "【Description】"],
         ["防御", "Guard"],
         ["アイテム", "Items"],
         ["スキル", "Skills"],
@@ -557,28 +558,78 @@
         return measureWindowText.call(this, text);
     };
 
+    function wrapWords(window, text, maxWidth) {
+        return text.split("\n").flatMap((line) => {
+            const lines = [];
+            let current = "";
+            for (const word of line.split(/\s+/)) {
+                const next = current ? current + " " + word : word;
+                if (current && measureWindowText.call(window, next) > maxWidth) {
+                    lines.push(current);
+                    current = word;
+                } else {
+                    current = next;
+                }
+            }
+            lines.push(current);
+            return lines;
+        });
+    }
+
     function wrapHelpText(window, text, x, width) {
         if (!(window instanceof Window_Help) || /[\\\x1b]/.test(text) || !window.contents) return text;
         window.resetFontSettings();
         const maxWidth = width || window.contents.width - (x || 0) - 8;
-        return text
-            .split("\n")
-            .flatMap((line) => {
-                const lines = [];
-                let current = "";
-                for (const word of line.split(/\s+/)) {
-                    const next = current ? current + " " + word : word;
-                    if (current && measureWindowText.call(window, next) > maxWidth) {
-                        lines.push(current);
-                        current = word;
-                    } else {
-                        current = next;
-                    }
-                }
-                lines.push(current);
-                return lines;
-            })
-            .join("\n");
+        return wrapWords(window, text, maxWidth).join("\n");
+    }
+
+    // Janken measures every prefix of a line. Translate before layout so those
+    // measurements and the eventual rows never become separate requests.
+    function jankenText(window, text, paragraph = false) {
+        rememberUiText(window, text);
+        return lookup(text, { label: true, paragraph });
+    }
+
+    const tooltip = window.Window_JankenStatusTooltip?.prototype;
+    if (tooltip?.normalizedLines && tooltip.wrapLine) {
+        untranslatedWindows.push(window.Window_JankenStatusTooltip);
+        const { normalizedLines, wrapLine } = tooltip;
+        tooltip.normalizedLines = function (text) {
+            const lines = normalizedLines.call(this, text);
+            const start = lines[1] === "【説明】" ? 2 : 1;
+            const headers = lines.slice(0, start).map((line) => jankenText(this, line));
+            if (lines.length <= start) return headers;
+            const body = jankenText(this, lines.slice(start).join("\n"), true);
+            return headers.concat(body.split(/\r?\n/));
+        };
+        tooltip.wrapLine = function (line, width) {
+            if (!enabled || targetLanguage !== "en" || sourceScript.test(line))
+                return wrapLine.call(this, line, width);
+            return wrapWords(this, line, width).flatMap((row) => wrapLine.call(this, row, width));
+        };
+    }
+
+    // The deck plugin only exposes its detail class through a live instance.
+    const deck = window.JankenBattleDeckSelectUI;
+    if (deck?.setupOnScene) {
+        const setup = deck.setupOnScene;
+        deck.setupOnScene = function (...args) {
+            const ready = setup.apply(this, args);
+            const detail = this._layer?._detailWindow;
+            if (detail?.descriptionLines && uiWindow(detail)) {
+                const { constructor, descriptionLines } = detail;
+                untranslatedWindows.push(constructor);
+                constructor.prototype.descriptionLines = function (text) {
+                    const display = jankenText(this, text, true);
+                    if (display === text || targetLanguage !== "en")
+                        return descriptionLines.call(this, display);
+                    return wrapWords(this, display, this.innerWidth).flatMap((line) =>
+                        descriptionLines.call(this, line),
+                    );
+                };
+            }
+            return ready;
+        };
     }
 
     function callRichText(window, original, text, args, draw) {
@@ -793,15 +844,17 @@
         };
     }
 
+    // NRP allocates the full screen until the first message is placed.
+    const usesBoxWidth = PluginManager.parameters("NRP_MessageWindow").WindowWidth === "Graphics.boxWidth";
+
     function wrapMessage(window, text, scrolling) {
         if (!scrolling && targetLanguage === "en") {
             text = text.replace(/([A-Za-z,]) *\r?\n(?=[a-z])/g, "$1 ");
         }
         window.resetFontSettings();
         const startX = scrolling ? 16 : window.newLineX({ rtl: false });
-        const contentsWidth = window._reservedRect
-            ? window._reservedRect.width - window.padding * 2
-            : window.contentsWidth();
+        const plannedWidth = window._reservedRect?.width ?? (!scrolling && usesBoxWidth && Graphics.boxWidth);
+        const contentsWidth = plannedWidth ? plannedWidth - window.padding * 2 : window.contentsWidth();
         const maxWidth = Math.max(100, contentsWidth - startX - 4);
         const baseSize = window.contents.fontSize;
         function measure(unit) {
@@ -932,6 +985,17 @@
 
     patchNativeMessageStart(Window_Message.prototype, false);
     patchNativeMessageStart(Window_ScrollText.prototype, true);
+
+    const needsNewPage = Window_Message.prototype.needsNewPage;
+    Window_Message.prototype.needsNewPage = function (state) {
+        if (needsNewPage.apply(this, arguments)) return true;
+        // Some plugins size the bitmap to the outer window, including its padding.
+        if (state.y > 0 && state.y + state.height > (this.innerHeight ?? this.contentsHeight())) {
+            const record = drawnDialogue.get(this);
+            return record?.rendered !== record?.source && !this.isEndOfText(state);
+        }
+        return false;
+    };
 
     const endMessageText = Window_Message.prototype.onEndOfText;
     Window_Message.prototype.onEndOfText = function () {

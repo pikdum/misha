@@ -10,7 +10,11 @@ import { runInNewContext } from "node:vm";
 const plugin = readFileSync("src/misha.js", "utf8");
 const glossary = "## Context\n\n## Terms\n|Source|Translation|\n|---|---|\n|ミカ|Mika|";
 
-async function display(source, reply, { menuSize = 0, visits = [0], width = 800 } = {}) {
+async function display(
+    source,
+    reply,
+    { menuSize = 0, visits = [0], width = 800, boxWidth, inspect, createUi } = {},
+) {
     const requests = [];
     const http = {
         request(url, options, respond) {
@@ -40,11 +44,18 @@ async function display(source, reply, { menuSize = 0, visits = [0], width = 800 
     const $gameMessage = new Game_Message();
     class Window_Message {
         contents = { fontSize: 12 };
+        padding = 12;
         startMessage() {
             assert.equal(this.contents.fontSize, 12);
             this.displayed = $gameMessage.allText();
         }
         startWait() {}
+        isEndOfText(state) {
+            return state.index >= state.text.length;
+        }
+        needsNewPage(state) {
+            return !this.isEndOfText(state) && state.y + state.height > this.contents.height;
+        }
         resetFontSettings() {}
         makeFontBigger() {
             this.contents.fontSize += 12;
@@ -68,8 +79,16 @@ async function display(source, reply, { menuSize = 0, visits = [0], width = 800 
     const modules = { http, path: { join }, fs: { readFileSync: () => glossary } };
     let now = 0;
     class Window_Base {
-        drawText() {}
+        drawText(text) {
+            this.rows?.push(text);
+        }
+        textWidth(text) {
+            return text.length;
+        }
     }
+    const ui = createUi?.(Window_Base);
+    const scene = { children: [] };
+    const timers = new Set();
     runInNewContext(plugin, {
         $gameMessage,
         Game_Message,
@@ -81,10 +100,15 @@ async function display(source, reply, { menuSize = 0, visits = [0], width = 800 
         Window_NameInput: class {},
         Game_Interpreter: class {},
         ImageManager: {},
+        Graphics: { boxWidth },
         Utils: { RPGMAKER_NAME: "MZ" },
         Scene_Title: class {},
-        window: { addEventListener() {} },
-        PluginManager: { parameters: () => ({}) },
+        SceneManager: { _scene: scene },
+        window: { addEventListener() {}, ...ui },
+        PluginManager: {
+            parameters: (name) =>
+                name === "NRP_MessageWindow" && boxWidth ? { WindowWidth: "Graphics.boxWidth" } : {},
+        },
         process: { cwd: () => "/game" },
         require: (name) => modules[name],
         URL,
@@ -92,9 +116,18 @@ async function display(source, reply, { menuSize = 0, visits = [0], width = 800 
         AbortController,
         Date: { now: () => now },
         queueMicrotask,
-        clearTimeout,
-        setTimeout: () => 1,
+        clearTimeout: (callback) => timers.delete(callback),
+        setTimeout(callback) {
+            timers.add(callback);
+            return callback;
+        },
     });
+    if (ui) {
+        ui.show(scene);
+        await setImmediate();
+        for (const callback of timers) callback();
+        return { requests, rows: scene.children.map((child) => child.rows) };
+    }
     const menu = new Window_Base();
     for (let i = 0; i < menuSize; i++) menu.drawText("メニュー" + i);
     if (menuSize) await Promise.resolve();
@@ -108,11 +141,32 @@ async function display(source, reply, { menuSize = 0, visits = [0], width = 800 
         }
         assert.equal($gameMessage.allText(), source);
     }
+    inspect?.(window);
     return { requests, displayed: window.displayed };
 }
 
 const colors = String.raw`\c[2]赤\C[0]と\C[4]青\c[0]`;
 const tagged = "<c0>赤</c0>と<c1>青</c1>";
+
+test("first message fits the UI box before the game resizes its window", async () => {
+    const { displayed } = await display("赤青", "First second", { width: 200, boxWidth: 128 });
+    assert.equal(displayed, "First\nsecond");
+});
+
+test("translated dialogue turns the page before a line falls into window padding", async () => {
+    await display("赤青", "First second third", {
+        width: 104,
+        inspect(window) {
+            window.innerHeight = 88;
+            window.contents.height = 112;
+            const text = window.displayed;
+            assert.equal(text, "First\nsecond\nthird");
+            assert.equal(window.needsNewPage({ text, index: 6, y: 36, height: 36 }), false);
+            assert.equal(window.needsNewPage({ text, index: 13, y: 72, height: 36 }), true);
+            assert.equal(window.needsNewPage({ text, index: text.length, y: 72, height: 36 }), false);
+        },
+    });
+});
 
 test("wrapping tracks the active font and keeps commands intact", async () => {
     for (const code of ["\\{", "\\FS[24]"]) {
@@ -192,4 +246,59 @@ test("waits and variables stay outside translation requests", async () => {
         requests: ["赤", "と", "青"],
         displayed: String.raw`Red\.and\V[2]Blue`,
     });
+});
+
+test("Janken tooltips and deck details translate a description before measuring and drawing rows", async () => {
+    const source = "攻撃力が上がり、\n守りが下がる。";
+    function createUi(Base) {
+        class Tooltip extends Base {
+            normalizedLines(text) {
+                return text.split("\n");
+            }
+            wrapLine(line, width) {
+                for (let i = 2; i <= line.length; ++i) {
+                    if (this.textWidth(line.slice(0, i)) > width)
+                        return [line.slice(0, i - 1), ...this.wrapLine(line.slice(i - 1), width)];
+                }
+                return [line];
+            }
+            refresh() {
+                this.rows = [];
+                for (const line of this.normalizedLines("ミカ\n【説明】\n" + source)) {
+                    for (const row of this.wrapLine(line, 14)) this.drawText(row);
+                }
+            }
+        }
+        class Detail extends Base {
+            innerWidth = 14;
+            descriptionLines(text) {
+                return text.split("\n");
+            }
+            refresh() {
+                this.rows = [];
+                for (const row of this.descriptionLines(source)) this.drawText(row);
+            }
+        }
+        return {
+            show(scene) {
+                this.JankenBattleDeckSelectUI.setupOnScene(scene);
+                scene.children.push(new Tooltip());
+                for (const child of scene.children) child.refresh();
+            },
+            Window_JankenStatusTooltip: Tooltip,
+            JankenBattleDeckSelectUI: {
+                setupOnScene(scene) {
+                    this._layer = { _detailWindow: new Detail() };
+                    scene.children.push(this._layer._detailWindow);
+                    return true;
+                },
+            },
+        };
+    }
+    const { requests, rows } = await display(source, "Gain attack and lose defense.", { createUi });
+    assert.deepEqual(requests, [source]);
+    assert.deepEqual(rows, [
+        ["Gain attack", "and lose", "defense."],
+        ["Mika", "【Description】", "Gain attack", "and lose", "defense."],
+    ]);
 });

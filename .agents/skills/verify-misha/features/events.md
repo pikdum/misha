@@ -14,6 +14,8 @@ Add `--history --choices`. The driver runs a short event in the real interpreter
 
 The colored dialogue check sends one sentence about a red key and a northern door. It verifies that the game paints the translated key and door in their original colors and retains the Japanese message.
 
+The large text check applies two font increases to a save prompt. It checks that the English text spans multiple lines at the requested size and that the painted letters fit inside the message bitmap.
+
 ## Gotchas
 
 These are injected examples after the real opening. The driver also presents 切る for a phone and a red thread. Check the logs for "Hang up" and "Cut" or equivalent wording. Each choice request must include its own question.

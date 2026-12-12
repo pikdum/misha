@@ -10,7 +10,7 @@ import { runInNewContext } from "node:vm";
 const plugin = readFileSync("src/misha.js", "utf8");
 const glossary = "## Context\n\n## Terms\n|Source|Translation|\n|---|---|\n|ミカ|Mika|";
 
-async function display(source, reply, { menuSize = 0, visits = [0] } = {}) {
+async function display(source, reply, { menuSize = 0, visits = [0], width = 800 } = {}) {
     const requests = [];
     const http = {
         request(url, options, respond) {
@@ -39,22 +39,30 @@ async function display(source, reply, { menuSize = 0, visits = [0] } = {}) {
     }
     const $gameMessage = new Game_Message();
     class Window_Message {
+        contents = { fontSize: 12 };
         startMessage() {
+            assert.equal(this.contents.fontSize, 12);
             this.displayed = $gameMessage.allText();
         }
         startWait() {}
         resetFontSettings() {}
+        makeFontBigger() {
+            this.contents.fontSize += 12;
+        }
+        makeFontSmaller() {
+            this.contents.fontSize -= 12;
+        }
         newLineX() {
             return 0;
         }
         contentsWidth() {
-            return 800;
+            return width;
         }
         convertEscapeCharacters(text) {
-            return text;
+            return text.replaceAll("\\", "\x1b");
         }
         textWidth(text) {
-            return text.length;
+            return text.length * this.contents.fontSize;
         }
     }
     const modules = { http, path: { join }, fs: { readFileSync: () => glossary } };
@@ -73,6 +81,7 @@ async function display(source, reply, { menuSize = 0, visits = [0] } = {}) {
         Window_NameInput: class {},
         Game_Interpreter: class {},
         ImageManager: {},
+        Utils: { RPGMAKER_NAME: "MZ" },
         Scene_Title: class {},
         window: { addEventListener() {} },
         PluginManager: { parameters: () => ({}) },
@@ -104,6 +113,19 @@ async function display(source, reply, { menuSize = 0, visits = [0] } = {}) {
 
 const colors = String.raw`\c[2]赤\C[0]と\C[4]青\c[0]`;
 const tagged = "<c0>赤</c0>と<c1>青</c1>";
+
+test("wrapping tracks the active font and keeps commands intact", async () => {
+    for (const code of ["\\{", "\\FS[24]"]) {
+        const { displayed } = await display(code + "赤青", "Red blue", { width: 104 });
+        assert.equal(displayed, code + "Red\nblue");
+    }
+    const { displayed } = await display("\\{赤青", "Blueberry", { width: 104 });
+    assert.equal(displayed, "\\{Blue\nberr\ny");
+    const mixed = await display("\\{赤\\}青", "", { width: 124 });
+    assert.equal(mixed.displayed, "\\{Red\\}Blue");
+    const icon = await display("\\I[1]赤青", "Red blue", { width: 124 });
+    assert.equal(icon.displayed, "\\I[1]Red\nblue");
+});
 
 test("English continuations reflow without joining speakers, pauses or paragraphs", async () => {
     const header = "\\>【\\c[1]ミカ\\c[0]】\\<\n";

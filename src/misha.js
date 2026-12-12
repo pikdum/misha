@@ -803,34 +803,59 @@
             ? window._reservedRect.width - window.padding * 2
             : window.contentsWidth();
         const maxWidth = Math.max(100, contentsWidth - startX - 4);
-        const layoutCodes = /\x1b(?:[a-z]+(?:\[[^\]\r\n]*\])?|[$.|^!><{}\\])/gi;
-        function widthOf(line) {
-            const expanded = window.convertEscapeCharacters(line);
-            const icons = expanded.match(/\x1bi\[\d+\]/gi)?.length || 0;
-            return (
-                window.textWidth(expanded.replace(layoutCodes, "")) +
-                icons * ((ImageManager.iconWidth || Window_Base._iconWidth || 32) + 4)
-            );
+        const baseSize = window.contents.fontSize;
+        function measure(unit) {
+            if (!/^[\\\x1b]/.test(unit)) return window.textWidth(unit);
+            const code = window.convertEscapeCharacters(unit);
+            if (!code.startsWith("\x1b")) return window.textWidth(code);
+            if (code === "\x1b{") window.makeFontBigger();
+            else if (code === "\x1b}") window.makeFontSmaller();
+            else if (/^\x1bFS\[\d+\]$/i.test(code) && Utils.RPGMAKER_NAME === "MZ") {
+                window.contents.fontSize = Number(code.slice(4, -1));
+            } else if (/^\x1bI\[\d+\]$/i.test(code)) {
+                return (ImageManager.iconWidth || Window_Base._iconWidth || 32) + 4;
+            }
+            return 0;
         }
-        return text
-            .split(/(\r?\n|\f)/)
-            .map((line) => {
-                if (/^[\r\n\f]$|^\r\n$/.test(line)) return line;
-                const words = line.trim().split(/\s+/);
-                let row = words.shift();
-                const rows = [];
-                for (const word of words) {
-                    const next = row + " " + word;
-                    if (widthOf(next) > maxWidth && widthOf(row) > 0) {
-                        rows.push(row);
-                        row = word;
-                    } else {
-                        row = next;
-                    }
+        let output = "";
+        let width = 0;
+        function breakLine(separator, size) {
+            output += separator;
+            width = 0;
+            // A native page turn can reset a smaller font at any line break.
+            window.contents.fontSize = separator === "\f" ? baseSize : Math.max(baseSize, size);
+        }
+        try {
+            for (const word of text.match(/\r?\n|\f|(?:[\\\x1b][a-z]+\[[^\]\r\n]*\]|\S)+/gi) || []) {
+                if (/^[\r\n\f]/.test(word)) {
+                    breakLine(word, window.contents.fontSize);
+                    continue;
                 }
-                return rows.concat(row).join("\n");
-            })
-            .join("");
+                const units = textParts(word, true).flatMap((part, i) => (i % 2 ? [part] : Array.from(part)));
+                const size = window.contents.fontSize;
+                const gap = width ? window.textWidth(" ") : 0;
+                const advance = units.reduce((sum, unit) => sum + measure(unit), 0);
+                if (width + gap + advance <= maxWidth) {
+                    output += (width ? " " : "") + word;
+                    width += gap + advance;
+                    continue;
+                }
+                if (width) breakLine("\n", size);
+                else window.contents.fontSize = size;
+                for (const unit of units) {
+                    let step = measure(unit);
+                    if (width && width + step > maxWidth) {
+                        breakLine("\n", window.contents.fontSize);
+                        step = measure(unit);
+                    }
+                    output += unit;
+                    width += step;
+                }
+            }
+            return output;
+        } finally {
+            window.contents.fontSize = baseSize;
+        }
     }
 
     function splitScrollingText(text) {

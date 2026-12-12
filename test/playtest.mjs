@@ -119,7 +119,13 @@ async function installPaintTrace() {
         const clearRect = Bitmap.prototype.clearRect;
         Bitmap.prototype._drawTextBody = function (text, x, y, width) {
             if (!drawn.has(this)) drawn.set(this, []);
-            drawn.get(this).push({ text: String(text), x, y, color: this.textColor });
+            const mark = { text: String(text), x, y, color: this.textColor, fontSize: this.fontSize };
+            if (this === SceneManager._scene?._messageWindow?.contents && mark.text.trim()) {
+                const ink = this._context.measureText(mark.text);
+                mark.fits = x + ink.actualBoundingBoxRight <= this.width &&
+                    y >= ink.actualBoundingBoxAscent && y + ink.actualBoundingBoxDescent <= this.height;
+            }
+            drawn.get(this).push(mark);
             return drawText.call(this, text, x, y, width);
         };
         Bitmap.prototype.clearRect = function (x, y, width, height) {
@@ -140,6 +146,8 @@ async function installPaintTrace() {
             }
             return text.trim();
         };
+        globalThis.playtestMessageInk = () =>
+            drawn.get(SceneManager._scene._messageWindow.contents).filter(mark => mark.text.trim());
         globalThis.playtestHighlights = () => {
             const message = SceneManager._scene._messageWindow;
             const palette = globalThis.ColorManager || message;
@@ -291,6 +299,30 @@ async function playDialogueEvent(pages, { effects = false } = {}) {
         evaluate("!$gameMap._interpreter.isRunning() && !$gameMessage.hasText()"),
     );
     return rendered;
+}
+
+async function checkLargeDialogue() {
+    const source = "\\{\\{どのファイルにセーブしますか？";
+    await evaluate("$gameMessage.add(" + JSON.stringify(source) + ")");
+    const page = await waitFor("enlarged dialogue", readDialogue);
+    assert.equal(page.source, source);
+    assert.equal(page.body.replace(/\s+/gu, " "), "Which file would you like to save to?");
+    const size = await evaluate(
+        "($gameSystem.mainFontSize?.() ?? SceneManager._scene._messageWindow.standardFontSize()) + 24",
+    );
+    const ink = await evaluate("playtestMessageInk()");
+    assert(new Set(ink.map((mark) => mark.y)).size > 1, "Enlarged text wraps onto another line");
+    assert(
+        ink.every((mark) => mark.fontSize === size),
+        "Both font increases survive wrapping",
+    );
+    assert.deepEqual(
+        ink.filter((mark) => !mark.fits),
+        [],
+        "Enlarged text fits inside the message bitmap",
+    );
+    await pressEnter();
+    await waitFor("the enlarged page to advance", () => evaluate("!$gameMessage.hasText()"));
 }
 
 async function checkColoredDialogue() {
@@ -569,6 +601,7 @@ try {
     if (history) {
         await checkDialogueHistory();
         await checkColoredDialogue();
+        await checkLargeDialogue();
     }
 
     if (choices) {

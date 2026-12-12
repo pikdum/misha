@@ -376,6 +376,15 @@ try {
                     return current?.source.includes("大天使クルスエル") && english(current.body) && current;
                 },
             );
+            if (glossary) {
+                const speaker = "大天使クルスエル";
+                const { translation } = await glossaryFixture(speaker);
+                assert(namedPage.body.includes("【" + translation + "】"));
+                assert.deepEqual(await translationRequests(speaker), [], "Inline speaker uses the glossary");
+                const body = namedPage.source.split("\n").slice(1).join("\n").trim();
+                const [request] = await translationRequests(body);
+                assert(request.chat_template_kwargs.context.includes("Speaker: " + speaker));
+            }
             console.log(engine + " inline speaker and dialogue: " + namedPage.body.replace(/\n/gu, " "));
         }
 

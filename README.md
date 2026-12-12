@@ -45,7 +45,7 @@ Ren. She speaks formally to passengers but calls her crew by their first names.
 ```
 
 - **Context** goes with every translation. A few sentences about the setting, plot and characters are enough. The game's store description can fill in relationships or story details that aren't clear from the samples.
-- **Terms** pair the exact Japanese spelling with your preferred English translation. Use one row per name, place, item or recurring phrase. misha sends up to 12 matching terms per request and uses exact matches for UI labels directly.
+- **Terms** pair the exact Japanese spelling with your preferred English translation. Use one row per name, place, item or recurring phrase. misha sends up to 12 matching terms per request and uses exact matches directly for UI labels and standalone 【speaker】 lines. Enter just the name without brackets or color codes.
 
 You can refine the glossary as you play. If the translation alternates between “Ren” and “Len”, add or edit the row for `レン`. Turn translation off and back on with **F6** to reload the file.
 

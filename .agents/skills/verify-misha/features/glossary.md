@@ -14,4 +14,4 @@ Add `--glossary`. Expect the original translation, Japanese source and then “M
 
 ## Gotchas
 
-Use a nonempty Context and a row for 王の過ち (MZ) or ポーション (MV). The driver edits only the copied glossary when launched through the wrapper.
+Use a nonempty Context and a row for 王の過ち (MZ) or ポーション (MV). For MV include 大天使クルスエル too. The opening should use that translation directly and send the speaker as context for the dialogue. The driver edits only the copied glossary when launched through the wrapper.

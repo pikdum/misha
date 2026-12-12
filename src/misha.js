@@ -204,8 +204,19 @@
         return text.split(boundaries);
     }
 
+    // Some games put a colored 【speaker】 on its own line instead of using a name box.
+    const inlineSpeaker = /^((?:\\>)?【(?:\\C\[\d+\])?)([^【】\\\r\n]+)((?:\\C\[0\])?】(?:\\<)?\r?\n)/i;
+
     function lookup(text, options = {}, waitingFor) {
         if (!enabled || typeof text !== "string") return text;
+        if (options.paragraph && !options.speaker && glossary.terms.size) {
+            const header = text.match(inlineSpeaker);
+            if (header && glossary.terms.has(header[2])) {
+                const [line, before, speaker, after] = header;
+                const body = lookup(text.slice(line.length), { ...options, speaker }, waitingFor);
+                return before + glossary.terms.get(speaker) + after + body;
+            }
+        }
         if (options.label) {
             const label = text.trim();
             const exact = glossary.terms.get(label) || (japaneseToEnglish && commonEnglish.get(label));
@@ -213,7 +224,9 @@
             if (japaneseToEnglish && /^ファイル\s+\d+$/.test(label)) return text.replace("ファイル", "File");
         }
         if (!sourceScript.test(text)) return text;
-        const context = [glossary.context, options.context].filter(Boolean).join("\n");
+        const context = [glossary.context, dialogueContext(options.speaker, options.previousPages)]
+            .filter(Boolean)
+            .join("\n");
         return textParts(text, options.paragraph)
             .map((part, index) => {
                 if (index % 2 || !sourceScript.test(part)) return part;
@@ -700,7 +713,8 @@
     function dialogueOptions(message, scrolling) {
         const previousPages = scrolling ? undefined : precedingPagesByQueue.get(message._texts);
         return {
-            context: dialogueContext(message.speakerName?.(), previousPages),
+            speaker: message.speakerName?.(),
+            previousPages,
             priority: true,
             paragraph: !scrolling,
         };
@@ -862,7 +876,7 @@
                 lines.push(this._list[index].parameters[0]);
             }
             const speaker = Utils.RPGMAKER_NAME === "MZ" ? next.parameters[4] : undefined;
-            lookup(lines.join("\n"), { context: dialogueContext(speaker, recent), paragraph: true });
+            lookup(lines.join("\n"), { speaker, previousPages: recent, paragraph: true });
         }
         return result;
     };

@@ -240,11 +240,19 @@ async function checkGlossaryDialogue(fixture, expectedTranslation, requestIndex)
     await waitFor("the native glossary dialogue to advance", () => evaluate("!$gameMessage.hasText()"));
 }
 
-async function playDialogueEvent(pages) {
+async function playDialogueEvent(pages, { changePortrait = false } = {}) {
     const commands = pages.flatMap((page) => [
         { code: 101, indent: 0, parameters: ["", 0, 0, 2, ""] },
         { code: 401, indent: 0, parameters: [page] },
     ]);
+    if (changePortrait) {
+        commands.splice(
+            2,
+            0,
+            { code: 234, indent: 0, parameters: [100, [0, 0, 0, 0], 1, false] },
+            { code: 232, indent: 0, parameters: [100, 0, 0, 0, 0, 0, 100, 100, 255, 0, 1, false] },
+        );
+    }
     commands.push({ code: 0, indent: 0, parameters: [] });
     await evaluate("$gameMap._interpreter.setup(" + JSON.stringify(commands) + ", 0)");
     const rendered = [];
@@ -255,6 +263,14 @@ async function playDialogueEvent(pages) {
                 return current?.source === source && english(current.body) && current.body;
             }),
         );
+        if (changePortrait && rendered.length === 1) {
+            await waitFor(
+                "prefetch across picture commands before advancing",
+                async () => (await translationRequests(pages[1])).length,
+            );
+            assert.equal(await evaluate("$gameMessage.allText()"), source);
+            assert.deepEqual(await translationRequests(pages[2]), [], "Prefetch stops at the next page");
+        }
         await pressEnter();
     }
     await waitFor("the dialogue event to finish", () =>
@@ -268,7 +284,10 @@ async function checkDialogueHistory() {
     const introduction = "ミナから連絡があったよ。彼女は私たちより先に宿へ行くって。";
     const next = "彼女は着いたら部屋で待っているそうだ。";
     const current = "もう着いたみたい。部屋で待ってるって。";
-    const withHistory = await playDialogueEvent([older, introduction, next, current]);
+    const withHistory = await playDialogueEvent([older, introduction, next, current], {
+        changePortrait: true,
+    });
+    assert.equal((await translationRequests(introduction)).length, 1, "Display reuses the prefetched page");
     const [first] = await translationRequests(current);
     assert(first.chat_template_kwargs.context.includes(introduction));
     assert(first.chat_template_kwargs.context.includes(next));

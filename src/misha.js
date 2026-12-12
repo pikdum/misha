@@ -868,7 +868,9 @@
         if (!enabled) return result;
         lookup(source, dialogueOptions($gameMessage, false));
 
-        const nextIndex = this._index + (Utils.RPGMAKER_NAME === "MZ" ? 1 : 0);
+        // Portrait changes (Show, Move, Tint Picture) leave the dialogue path unchanged.
+        let nextIndex = this._index + (Utils.RPGMAKER_NAME === "MZ" ? 1 : 0);
+        while ([231, 232, 234].includes(this._list?.[nextIndex]?.code)) nextIndex++;
         const next = this._list?.[nextIndex];
         if (next?.code === 101) {
             const lines = [];

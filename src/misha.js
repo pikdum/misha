@@ -543,13 +543,31 @@
         return !untranslatedWindows.some((klass) => window instanceof klass);
     }
 
-    const drawWindowText = Window_Base.prototype.drawText;
-    Window_Base.prototype.drawText = function (text, ...args) {
-        if (uiWindow(this)) {
-            rememberUiText(this, text);
-            text = lookupLabel(text);
+    function windowLabel(owner, text) {
+        rememberUiText(owner, text);
+        if (
+            enabled &&
+            japaneseToEnglish &&
+            text === "設定中" &&
+            owner === window.JankenBattleSupportSelectUI?._layer?._listWindow
+        ) {
+            return glossary.terms.get(text) || "Selected";
         }
-        return drawWindowText.call(this, text, ...args);
+        return lookupLabel(text);
+    }
+
+    // Plugins can draw directly on contents and replace it on every refresh.
+    const createContents = Window_Base.prototype.createContents;
+    Window_Base.prototype.createContents = function (...args) {
+        const result = createContents.apply(this, args);
+        const bitmap = this.contents;
+        const draw = bitmap.drawText;
+        bitmap.drawText = (text, ...params) => {
+            // MV sends individual characters here while drawing rich text.
+            if (!drawingRichText.has(this) && uiWindow(this)) text = windowLabel(this, text);
+            return draw.call(bitmap, text, ...params);
+        };
+        return result;
     };
 
     const measureWindowText = Window_Base.prototype.textWidth;
@@ -687,54 +705,6 @@
             if (hadOwn) bitmap.drawText = original;
             else delete bitmap.drawText;
         }
-    }
-
-    function translateSupportWindow(window, method = "refresh") {
-        const draw = window?.[method];
-        if (!draw) return;
-        window[method] = function (...args) {
-            return withTranslatedBitmap(
-                this.contents,
-                () => draw.apply(this, args),
-                (text) => {
-                    if (enabled && japaneseToEnglish && text === "設定中") {
-                        rememberUiText(this, text);
-                        return glossary.terms.get(text) || "Selected";
-                    }
-                    return jankenText(this, text);
-                },
-            );
-        };
-        window.refresh();
-    }
-
-    const supportSelect = window.JankenBattleSupportSelectUI;
-    if (supportSelect?.setupOnScene) {
-        const setup = supportSelect.setupOnScene;
-        supportSelect.setupOnScene = function (...args) {
-            const previous = this._layer;
-            const ready = setup.apply(this, args);
-            const layer = this._layer;
-            if (layer && layer !== previous) {
-                translateSupportWindow(layer._titleWindow);
-                translateSupportWindow(layer._currentWindow);
-                // The list replaces its bitmap during refresh and repaints it while scrolling.
-                translateSupportWindow(layer._listWindow, "drawAllItems");
-            }
-            return ready;
-        };
-    }
-
-    const supportHud = window.JankenBattleSupportHudUI;
-    if (supportHud?.create) {
-        const create = supportHud.create;
-        supportHud.create = function (scene, ...args) {
-            const previous = scene?._jankenSupportHud;
-            const result = create.call(this, scene, ...args);
-            const hud = scene?._jankenSupportHud;
-            if (hud && hud !== previous) translateSupportWindow(hud);
-            return result;
-        };
     }
 
     for (const klass of [globalThis.Sprite_JankenPlayerStatus, globalThis.Sprite_JankenEnemyStatus]) {

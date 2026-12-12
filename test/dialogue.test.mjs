@@ -79,8 +79,17 @@ async function display(
     const modules = { http, path: { join }, fs: { readFileSync: () => glossary } };
     let now = 0;
     class Window_Base {
+        constructor() {
+            this.createContents();
+        }
+        createContents() {
+            this.contents = { drawText: (text) => this.rows?.push(text) };
+        }
         drawText(text) {
-            this.rows?.push(text);
+            this.contents.drawText(text);
+        }
+        drawTextEx(text) {
+            for (const char of text) this.contents.drawText(char);
         }
         textWidth(text) {
             return text.length;
@@ -95,6 +104,7 @@ async function display(
         Window_Message,
         Window_Base,
         Window_ChoiceList: class {},
+        Window_Help: class {},
         Window_ScrollText: class {},
         Window_NameEdit: class {},
         Window_NameInput: class {},
@@ -311,10 +321,6 @@ test("Janken support windows translate direct bitmap draws and repaint the list 
             constructor(...labels) {
                 super();
                 this.labels = labels;
-                this.createContents();
-            }
-            createContents() {
-                this.contents = { drawText: (text) => this.rows.push(text) };
             }
             refresh() {
                 this.rows = [];
@@ -361,4 +367,29 @@ test("Janken support windows translate direct bitmap draws and repaint the list 
     assert.deepEqual(rows, [["Red"], ["Blue"], entry, ["Mika"]]);
     list.drawAllItems();
     assert.deepEqual(list.rows, entry);
+});
+
+test("custom windows translate direct draws after bitmap replacement and keep rich text intact", async () => {
+    const label = "赤";
+    const phrase = "青い鳥の歌";
+    function createUi(Base) {
+        class Panel extends Base {
+            refresh() {
+                this.createContents();
+                this.rows = [];
+                this.contents.drawText(label);
+                this.drawTextEx(phrase);
+            }
+        }
+        return {
+            show(scene) {
+                const panel = new Panel();
+                scene.children.push(panel);
+                panel.refresh();
+            },
+        };
+    }
+    const { requests, rows } = await display(label, "Bluebird", { createUi });
+    assert.deepEqual(requests, [label, phrase]);
+    assert.equal(rows[0].join(""), "RedBluebird");
 });

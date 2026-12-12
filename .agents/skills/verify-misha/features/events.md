@@ -14,4 +14,4 @@ Add `--history --choices`. The driver runs a short event in the real interpreter
 
 ## Gotchas
 
-These are injected examples after the real opening. The two translations need not differ. The request context must differ.
+These are injected examples after the real opening. The driver also presents 切る for a phone and a red thread. Check the logs for "Hang up" and "Cut" or equivalent wording. Each choice request must include its own question.

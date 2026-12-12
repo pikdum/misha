@@ -76,7 +76,7 @@ Translation starts on. misha remembers your F6 setting and caches translations l
 With the game closed, edit `parameters` in the `misha` entry of `js/plugins.js` or `www/js/plugins.js`. Use string values. Add missing keys as needed.
 
 - `endpoint` defaults to `http://127.0.0.1:18080/v1/chat/completions`. Set `model` to the server alias (default `plamo-3-translate`). The server must understand PLaMo's translation template. A remote endpoint receives game text and context.
-- `hotkey` defaults to `F6`. Set `enabled` to `"false"` to disable the plugin, or `dialogueHistory` to `"false"` to omit the two previous dialogue pages from the same event.
+- `hotkey` defaults to `F6`. Set `enabled` to `"false"` to disable the plugin, or `dialogueHistory` to `"false"` to omit the two previous dialogue pages from the same event. Choices still use the current question for context.
 - `sourceLanguage` and `targetLanguage` default to `ja` and `en`. The glossary and built-in menu translations only apply to this pair.
 - `replaceTitleArtwork` set to `"true"` hides the second title layer when showing a translated title. Use it only if that layer is the logo.
 

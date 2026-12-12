@@ -224,7 +224,11 @@
             if (japaneseToEnglish && /^ファイル\s+\d+$/.test(label)) return text.replace("ファイル", "File");
         }
         if (!sourceScript.test(text)) return text;
-        const context = [glossary.context, dialogueContext(options.speaker, options.previousPages)]
+        const context = [
+            glossary.context,
+            dialogueContext(options.speaker, options.previousPages),
+            options.question && "Question: " + options.question,
+        ]
             .filter(Boolean)
             .join("\n");
         return textParts(text, options.paragraph)
@@ -704,6 +708,19 @@
         }
     }
 
+    function plainPage(source) {
+        return textParts(source, true)
+            .filter((_, index) => index % 2 === 0)
+            .join("")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
+    function lookupChoice(text, priority = false) {
+        const question = plainPage(originalAllText.call($gameMessage)).slice(-160);
+        return lookup(text, { label: true, priority, question });
+    }
+
     function dialogueContext(speaker, previousPages) {
         const current = speaker ? "Speaker: " + speaker : "";
         if (!previousPages?.length) return current;
@@ -785,7 +802,7 @@
         for (const block of blocks.slice(1)) lookup(block, { ...options, priority: false });
         if (!scrolling) {
             if (message.speakerName?.()) lookupLabel(message.speakerName());
-            for (const choice of message.choices()) lookupLabel(choice);
+            for (const choice of message.choices()) lookupChoice(choice);
         }
         return record;
     }
@@ -845,11 +862,7 @@
         const pages = prior && prior.mapId === mapId ? prior.pages : [];
         precedingPagesByQueue.set(message._texts, pages);
 
-        const plain = textParts(source, true)
-            .filter((_, index) => index % 2 === 0)
-            .join("")
-            .replace(/\s+/g, " ")
-            .trim();
+        const plain = plainPage(source);
         if (!sourceScript.test(plain)) return pages;
         const speaker = message.speakerName?.();
         const page = (speaker ? "[" + speaker + "] " : "") + plain.slice(-160);
@@ -886,7 +899,7 @@
     const originalChoiceName = Window_ChoiceList.prototype.commandName;
     Window_ChoiceList.prototype.commandName = function () {
         const name = originalChoiceName.apply(this, arguments);
-        return lookupLabel(name, true);
+        return lookupChoice(name, true);
     };
 
     const originalChoiceWidth = Window_ChoiceList.prototype.maxChoiceWidth;
@@ -894,7 +907,7 @@
         if (!enabled) return originalChoiceWidth.apply(this, arguments);
         let width = 96;
         for (const choice of $gameMessage.choices()) {
-            const label = lookupLabel(choice, true);
+            const label = lookupChoice(choice, true);
             const measured = this.textSizeEx
                 ? Math.ceil(this.textSizeEx(label).width) + this.itemPadding() * 2
                 : this.textWidthEx(label) + this.textPadding() * 2;

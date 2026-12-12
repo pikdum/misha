@@ -321,7 +321,7 @@ try {
     })()`),
     );
     await installPaintTrace();
-    if (glossary || history) await traceTranslations();
+    if (glossary || history || choices) await traceTranslations();
 
     const titleCommands = await waitFor("title command text", commandPaint);
     if (/new\s*game/iu.test(titleCommands)) await toggle();
@@ -559,6 +559,32 @@ try {
             evaluate("globalThis.playtestChoice === 1"),
         );
         console.log(engine + " native choice labels preserve the original order and branch");
+
+        const questions = ["電話をどうしますか？", "赤い糸をどうしますか？"];
+        for (const question of questions) {
+            await evaluate(`(() => {
+                globalThis.playtestChoice = null;
+                $gameMessage.add(${JSON.stringify("\\C[2]" + question + "\\C[0]")});
+                $gameMessage.setChoices(['切る'], 0, -1);
+                $gameMessage.setChoiceCallback(index => { globalThis.playtestChoice = index; });
+            })()`);
+            const answer = await waitFor("an English choice for " + question, async () => {
+                const list = await readChoice();
+                return list && english(list.paint) && list;
+            });
+            assert.deepEqual(answer.labels, ["切る"]);
+            console.log(engine + " " + question + " 切る → " + answer.paint);
+            await pressEnter();
+            await waitFor("the contextual choice callback", () =>
+                evaluate("globalThis.playtestChoice === 0"),
+            );
+        }
+        const requests = await translationRequests("切る");
+        assert.deepEqual(
+            requests.map((request) => request.chat_template_kwargs.context.split("\n").at(-1)),
+            questions.map((question) => "Question: " + question),
+            "Prefetch, measurement and drawing share one request per question",
+        );
 
         await evaluate(`(() => {
             $gameMessage.setScroll(2, false);

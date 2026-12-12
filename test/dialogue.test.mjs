@@ -10,7 +10,7 @@ import { runInNewContext } from "node:vm";
 const plugin = readFileSync("src/misha.js", "utf8");
 const glossary = "## Context\n\n## Terms\n|Source|Translation|\n|---|---|\n|ミカ|Mika|";
 
-async function display(source, reply) {
+async function display(source, reply, { menuSize = 0, visits = [0] } = {}) {
     const requests = [];
     const http = {
         request(url, options, respond) {
@@ -58,11 +58,15 @@ async function display(source, reply) {
         }
     }
     const modules = { http, path: { join }, fs: { readFileSync: () => glossary } };
+    let now = 0;
+    class Window_Base {
+        drawText() {}
+    }
     runInNewContext(plugin, {
         $gameMessage,
         Game_Message,
         Window_Message,
-        Window_Base: class {},
+        Window_Base,
         Window_ChoiceList: class {},
         Window_ScrollText: class {},
         Window_NameEdit: class {},
@@ -77,21 +81,48 @@ async function display(source, reply) {
         URL,
         Buffer,
         AbortController,
+        Date: { now: () => now },
         queueMicrotask,
         clearTimeout,
         setTimeout: () => 1,
     });
+    const menu = new Window_Base();
+    for (let i = 0; i < menuSize; i++) menu.drawText("メニュー" + i);
+    if (menuSize) await Promise.resolve();
     const window = new Window_Message();
-    for (let frame = 0; frame < 3 && !window.displayed; frame++) {
-        window.startMessage();
-        await setImmediate();
+    for (now of visits) {
+        $gameMessage._texts = [source];
+        window.displayed = undefined;
+        for (let frame = 0; frame < 3 && !window.displayed; frame++) {
+            window.startMessage();
+            await setImmediate();
+        }
+        assert.equal($gameMessage.allText(), source);
     }
-    assert.equal($gameMessage.allText(), source);
     return { requests, displayed: window.displayed };
 }
 
 const colors = String.raw`\c[2]赤\C[0]と\C[4]青\c[0]`;
 const tagged = "<c0>赤</c0>と<c1>青</c1>";
+
+test("visible dialogue goes next when 256 menu labels include one active request", async () => {
+    const { displayed, requests } = await display("赤", "Menu", { menuSize: 256 });
+    assert.deepEqual(requests.slice(0, 2), ["メニュー0", "赤"]);
+    assert.equal(requests.length, 256);
+    assert.equal(displayed, "Red");
+});
+
+test("a malformed translation still uses cached pieces on a later visit", async () => {
+    assert.deepEqual(await display(colors, "Red and Blue", { visits: [0, 10001] }), {
+        requests: [tagged, "赤", "と", "青"],
+        displayed: String.raw`\c[2]Red\C[0]and\C[4]Blue\c[0]`,
+    });
+});
+
+test("an incomplete response still allows a whole-sentence retry", async () => {
+    const { requests } = await display(colors, undefined, { visits: [0, 10001] });
+    assert.deepEqual(requests, [tagged, "赤", "と", "青", tagged]);
+});
 
 test("paired color spans use one request and restore exact codes", async () => {
     assert.deepEqual(await display(colors, "<c0>Red</c0> and <c1>Blue</c1>"), {

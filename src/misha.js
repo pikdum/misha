@@ -70,7 +70,7 @@
 
     let enabled = readSetting(toggleKey) !== "false";
     let glossary = readGlossary();
-    let requestController;
+    let activeRequest;
     let redrawTimer;
     let saveTimer;
 
@@ -221,15 +221,18 @@
         if (phrase.length <= 1200) return { phrase: phrase.trim(), codes };
     }
 
+    class InvalidColorTranslation extends Error {}
+
     function restoreColors(translation, codes) {
-        if (/[\\＼]|%\d/.test(translation)) throw new Error("Unexpected control code");
+        if (/[\\＼]|%\d/.test(translation)) throw new InvalidColorTranslation("Unexpected control code");
         let index = 0;
         const text = translation.replace(/<(c\d+)>([^<>]+)<\/\1>/g, (_, tag, span) => {
             const code = codes[index++];
-            if (code?.tag !== tag || !span.trim()) throw new Error("Invalid color span");
+            if (code?.tag !== tag || !span.trim()) throw new InvalidColorTranslation("Invalid color span");
             return code.start + span + code.end;
         });
-        if (index !== codes.length || /[<>]/.test(text)) throw new Error("Invalid color tags");
+        if (index !== codes.length || /[<>]/.test(text))
+            throw new InvalidColorTranslation("Invalid color tags");
         return text;
     }
 
@@ -305,7 +308,15 @@
             existing.originals.add(original);
             return existing;
         }
-        if ((failed.get(key) || 0) > Date.now() || jobs.size >= 256) return;
+        if ((failed.get(key) || 0) > Date.now()) return;
+        if (jobs.size >= 256) {
+            if (!priority) return;
+            const queued = Array.from(jobs.values()).find(
+                (item) => item !== activeRequest?.job && !item.priority,
+            );
+            if (!queued) return;
+            jobs.delete(queued.key);
+        }
 
         const job = { key, phrase, context, terms, priority, codes, originals: new Set([original]) };
         jobs.set(key, job);
@@ -314,10 +325,10 @@
     }
 
     async function runQueue() {
-        if (requestController || !enabled || !jobs.size) return;
+        if (activeRequest || !enabled || !jobs.size) return;
         const job = Array.from(jobs.values()).find((item) => item.priority) || jobs.values().next().value;
         const controller = new AbortController();
-        requestController = controller;
+        activeRequest = { job, controller };
         try {
             const response = await post(
                 {
@@ -340,7 +351,8 @@
             if (choice?.finish_reason !== "stop" || typeof contents !== "string" || !contents.trim()) {
                 throw new Error("Incomplete translation");
             }
-            if (job.codes && /[\x1b\f]/.test(contents)) throw new Error("Unexpected escape or page break");
+            if (job.codes && /[\x1b\f]/.test(contents))
+                throw new InvalidColorTranslation("Unexpected escape or page break");
             const translation = contents
                 .trim()
                 .replace(/[\u0000-\u0009\u000b-\u001f]+/g, " ")
@@ -348,15 +360,15 @@
             remember(job.key, job.codes ? restoreColors(translation, job.codes) : translation);
             failed.delete(job.key);
             scheduleRedraw(job.originals);
-        } catch {
+        } catch (error) {
             if (!controller.signal.aborted) {
-                failed.set(job.key, Date.now() + 10000);
+                failed.set(job.key, error instanceof InvalidColorTranslation ? Infinity : Date.now() + 10000);
                 if (failed.size > 256) failed.delete(failed.keys().next().value);
                 if (job.codes) scheduleRedraw(job.originals);
             }
         } finally {
             if (jobs.get(job.key) === job) jobs.delete(job.key);
-            requestController = undefined;
+            activeRequest = undefined;
             queueMicrotask(runQueue);
         }
     }
@@ -430,7 +442,7 @@
             enabled = !enabled;
             writeSetting(toggleKey, String(enabled));
             if (!enabled) {
-                requestController?.abort();
+                activeRequest?.controller.abort();
                 jobs.clear();
             } else {
                 glossary = readGlossary(glossary);

@@ -204,7 +204,7 @@
         return text.split(boundaries);
     }
 
-    function coloredPhrase(parts) {
+    function styledPhrase(parts) {
         if (parts.length < 5 || parts.length % 4 !== 1) return;
         const chunks = parts.filter((_, index) => index % 2 === 0);
         if (chunks.some((part) => /[\\\x1b<>]/.test(part))) return;
@@ -213,7 +213,9 @@
         let phrase = parts[0];
         for (let i = 1; i < parts.length; i += 4) {
             const [start, span, end, after] = parts.slice(i, i + 4);
-            if (!/^\\C\[[1-9]\d*\]$/i.test(start) || !/^\\C\[0\]$/i.test(end) || !span.trim()) return;
+            const color = /^\\C\[[1-9]\d*\]$/i.test(start) && /^\\C\[0\]$/i.test(end);
+            const enlarged = start === "\\{" && end === "\\}";
+            if (!(color || enlarged) || !span.trim()) return;
             const tag = "c" + codes.length;
             phrase += "<" + tag + ">" + span + "</" + tag + ">" + after;
             codes.push({ tag, start, end });
@@ -221,18 +223,18 @@
         if (phrase.length <= 1200) return { phrase: phrase.trim(), codes };
     }
 
-    class InvalidColorTranslation extends Error {}
+    class InvalidStyleTranslation extends Error {}
 
-    function restoreColors(translation, codes) {
-        if (/[\\＼]|%\d/.test(translation)) throw new InvalidColorTranslation("Unexpected control code");
+    function restoreStyles(translation, codes) {
+        if (/[\\＼]|%\d/.test(translation)) throw new InvalidStyleTranslation("Unexpected control code");
         let index = 0;
         const text = translation.replace(/<(c\d+)>([^<>]+)<\/\1>/g, (_, tag, span) => {
             const code = codes[index++];
-            if (code?.tag !== tag || !span.trim()) throw new InvalidColorTranslation("Invalid color span");
+            if (code?.tag !== tag || !span.trim()) throw new InvalidStyleTranslation("Invalid style span");
             return code.start + span + code.end;
         });
         if (index !== codes.length || /[<>]/.test(text))
-            throw new InvalidColorTranslation("Invalid color tags");
+            throw new InvalidStyleTranslation("Invalid style tags");
         return text;
     }
 
@@ -264,9 +266,9 @@
             .filter(Boolean)
             .join("\n");
         const parts = textParts(text, options.paragraph);
-        const colored = options.paragraph && japaneseToEnglish && text.length <= 1200 && coloredPhrase(parts);
-        if (colored) {
-            const { phrase, codes } = colored;
+        const styled = options.paragraph && japaneseToEnglish && text.length <= 1200 && styledPhrase(parts);
+        if (styled) {
+            const { phrase, codes } = styled;
             const terms = matchingTerms(plainPage(text));
             const key = JSON.stringify(["color:1", text, context, terms]);
             if (cache.has(key)) return text.replace(text.trim(), () => cache.get(key));
@@ -352,17 +354,17 @@
                 throw new Error("Incomplete translation");
             }
             if (job.codes && /[\x1b\f]/.test(contents))
-                throw new InvalidColorTranslation("Unexpected escape or page break");
+                throw new InvalidStyleTranslation("Unexpected escape or page break");
             const translation = contents
                 .trim()
                 .replace(/[\u0000-\u0009\u000b-\u001f]+/g, " ")
                 .replace(/\\(?=[a-z[.$|^!><{}\\])/gi, "＼");
-            remember(job.key, job.codes ? restoreColors(translation, job.codes) : translation);
+            remember(job.key, job.codes ? restoreStyles(translation, job.codes) : translation);
             failed.delete(job.key);
             scheduleRedraw(job.originals);
         } catch (error) {
             if (!controller.signal.aborted) {
-                failed.set(job.key, error instanceof InvalidColorTranslation ? Infinity : Date.now() + 10000);
+                failed.set(job.key, error instanceof InvalidStyleTranslation ? Infinity : Date.now() + 10000);
                 if (failed.size > 256) failed.delete(failed.keys().next().value);
                 if (job.codes) scheduleRedraw(job.originals);
             }

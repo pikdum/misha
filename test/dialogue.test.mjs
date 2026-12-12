@@ -227,6 +227,14 @@ test("paired color spans use one request and restore exact codes", async () => {
     });
 });
 
+test("font emphasis stays inside the sentence and follows the translated words", async () => {
+    const source = String.raw`この花は\{赤\}なんです。`;
+    assert.deepEqual(await display(source, "This flower is <c0>red</c0>."), {
+        requests: ["この花は<c0>赤</c0>なんです。"],
+        displayed: String.raw`This flower is \{red\}.`,
+    });
+});
+
 test("a glossary speaker keeps its own color outside the sentence", async () => {
     const header = "\\>【\\c[1]ミカ\\c[0]】\\<\n";
     assert.deepEqual(await display(header + colors, "<c0>Red</c0> and <c1>Blue</c1>"), {

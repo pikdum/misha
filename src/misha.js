@@ -689,6 +689,54 @@
         }
     }
 
+    function translateSupportWindow(window, method = "refresh") {
+        const draw = window?.[method];
+        if (!draw) return;
+        window[method] = function (...args) {
+            return withTranslatedBitmap(
+                this.contents,
+                () => draw.apply(this, args),
+                (text) => {
+                    if (enabled && japaneseToEnglish && text === "設定中") {
+                        rememberUiText(this, text);
+                        return glossary.terms.get(text) || "Selected";
+                    }
+                    return jankenText(this, text);
+                },
+            );
+        };
+        window.refresh();
+    }
+
+    const supportSelect = window.JankenBattleSupportSelectUI;
+    if (supportSelect?.setupOnScene) {
+        const setup = supportSelect.setupOnScene;
+        supportSelect.setupOnScene = function (...args) {
+            const previous = this._layer;
+            const ready = setup.apply(this, args);
+            const layer = this._layer;
+            if (layer && layer !== previous) {
+                translateSupportWindow(layer._titleWindow);
+                translateSupportWindow(layer._currentWindow);
+                // The list replaces its bitmap during refresh and repaints it while scrolling.
+                translateSupportWindow(layer._listWindow, "drawAllItems");
+            }
+            return ready;
+        };
+    }
+
+    const supportHud = window.JankenBattleSupportHudUI;
+    if (supportHud?.create) {
+        const create = supportHud.create;
+        supportHud.create = function (scene, ...args) {
+            const previous = scene?._jankenSupportHud;
+            const result = create.call(this, scene, ...args);
+            const hud = scene?._jankenSupportHud;
+            if (hud && hud !== previous) translateSupportWindow(hud);
+            return result;
+        };
+    }
+
     for (const klass of [globalThis.Sprite_JankenPlayerStatus, globalThis.Sprite_JankenEnemyStatus]) {
         if (!klass) continue;
         const drawName = klass.prototype.drawName;

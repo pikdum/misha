@@ -302,3 +302,63 @@ test("Janken tooltips and deck details translate a description before measuring 
         ["Mika", "【Description】", "Gain attack", "and lose", "defense."],
     ]);
 });
+
+test("Janken support windows translate direct bitmap draws and repaint the list after scrolling", async () => {
+    const profile = "攻撃力が上がる。";
+    let list;
+    function createUi(Base) {
+        class SupportWindow extends Base {
+            constructor(...labels) {
+                super();
+                this.labels = labels;
+                this.createContents();
+            }
+            createContents() {
+                this.contents = { drawText: (text) => this.rows.push(text) };
+            }
+            refresh() {
+                this.rows = [];
+                for (const label of this.labels) this.contents.drawText(label);
+            }
+        }
+        class SupportList extends SupportWindow {
+            refresh() {
+                this.createContents();
+                this.drawAllItems();
+            }
+            drawAllItems() {
+                super.refresh();
+            }
+        }
+        return {
+            show(scene) {
+                this.JankenBattleSupportSelectUI.setupOnScene(scene);
+                this.JankenBattleSupportHudUI.create(scene);
+                for (const child of scene.children) child.refresh();
+                list = this.JankenBattleSupportSelectUI._layer._listWindow;
+            },
+            JankenBattleSupportSelectUI: {
+                setupOnScene(scene) {
+                    this._layer = {
+                        _titleWindow: new SupportWindow("赤"),
+                        _currentWindow: new SupportWindow("青"),
+                        _listWindow: new SupportList("ミカ", profile, "設定中", "？？？"),
+                    };
+                    scene.children.push(...Object.values(this._layer));
+                    return true;
+                },
+            },
+            JankenBattleSupportHudUI: {
+                create(scene) {
+                    scene._jankenSupportHud = new SupportWindow("ミカ");
+                    scene.children.push(scene._jankenSupportHud);
+                },
+            },
+        };
+    }
+    const { rows } = await display(profile, "Raises attack.", { createUi });
+    const entry = ["Mika", "Raises attack.", "Selected", "？？？"];
+    assert.deepEqual(rows, [["Red"], ["Blue"], entry, ["Mika"]]);
+    list.drawAllItems();
+    assert.deepEqual(list.rows, entry);
+});

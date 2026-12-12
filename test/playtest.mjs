@@ -119,7 +119,7 @@ async function installPaintTrace() {
         const clearRect = Bitmap.prototype.clearRect;
         Bitmap.prototype._drawTextBody = function (text, x, y, width) {
             if (!drawn.has(this)) drawn.set(this, []);
-            drawn.get(this).push({ text: String(text), x, y });
+            drawn.get(this).push({ text: String(text), x, y, color: this.textColor });
             return drawText.call(this, text, x, y, width);
         };
         Bitmap.prototype.clearRect = function (x, y, width, height) {
@@ -139,6 +139,18 @@ async function installPaintTrace() {
                 baseline = mark.y;
             }
             return text.trim();
+        };
+        globalThis.playtestHighlights = () => {
+            const message = SceneManager._scene._messageWindow;
+            const palette = globalThis.ColorManager || message;
+            const colors = new Map([0, 2, 3].map(index => [palette.textColor(index), index]));
+            const runs = [];
+            for (const mark of drawn.get(message.contents) || []) {
+                const color = colors.get(mark.color);
+                if (!runs.length || runs.at(-1).color !== color) runs.push({ color, text: '' });
+                runs.at(-1).text += mark.text;
+            }
+            return runs.filter(run => run.color !== 0);
         };
         SceneManager._scene._commandWindow.refresh();
     })()`);
@@ -277,6 +289,32 @@ async function playDialogueEvent(pages, { changePortrait = false } = {}) {
         evaluate("!$gameMap._interpreter.isRunning() && !$gameMessage.hasText()"),
     );
     return rendered;
+}
+
+async function checkColoredDialogue() {
+    const source = String.raw`この\C[2]赤い鍵\C[0]を使えば、\C[3]北の扉\C[0]が開きます。`;
+    const start = await evaluate("playtestTranslationRequests.length");
+    await evaluate("$gameMessage.add(" + JSON.stringify(source) + ")");
+    const page = await waitFor("English dialogue with two highlights", async () => {
+        const current = await readDialogue();
+        return current && english(current.body) && current;
+    });
+    assert.equal(page.source, source);
+    assert.doesNotMatch(page.body, /[<>\\]/u);
+    assert.deepEqual(
+        await evaluate(`playtestTranslationRequests.slice(${start}).map(r => r.messages[0].content)`),
+        ["この<c0>赤い鍵</c0>を使えば、<c1>北の扉</c1>が開きます。"],
+    );
+    const highlights = await evaluate("playtestHighlights()");
+    assert.deepEqual(
+        highlights.map((run) => run.color),
+        [2, 3],
+    );
+    assert.match(highlights[0].text, /key/iu);
+    assert.match(highlights[1].text, /north|door|gate/iu);
+    console.log("Colored dialogue: " + page.body);
+    await pressEnter();
+    await waitFor("the colored page to advance", () => evaluate("!$gameMessage.hasText()"));
 }
 
 async function checkDialogueHistory() {
@@ -526,7 +564,10 @@ try {
         await checkGlossaryDialogue(fixture, fixture.revised, 1);
         console.log("Generated glossary paints in the inventory and reloads for the same native dialogue");
     }
-    if (history) await checkDialogueHistory();
+    if (history) {
+        await checkDialogueHistory();
+        await checkColoredDialogue();
+    }
 
     if (choices) {
         await evaluate(`(() => {

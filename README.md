@@ -82,13 +82,15 @@ With the game closed, edit `parameters` in the `misha` entry of `js/plugins.js` 
 
 misha handles dialogue, speaker names, choices, scrolling text, menus and item descriptions. Custom interfaces can bypass the standard windows. Text baked into images or videos stays unchanged. Old bundled NW.js versions may not support the plugin. Browser deployments aren't supported.
 
+For Japanese to English dialogue, misha can translate a sentence with colored phrases in one request. If the model drops or rearranges the color tags, misha translates the pieces separately. It also keeps waits, variables and other game commands separate from the text.
+
 To uninstall, remove the `misha` entry and its plugin file. Restore backups only if you haven't made other changes since installing.
 
 ## Development
 
 From the repository root, run `nix develop` or `direnv allow`. The shell provides Node.js 24, Oxfmt and Oxlint. On Linux it also includes the NW.js SDK and `setsid` for playtests.
 
-Run `test/check.sh` to check formatting, lint and run the tests. Use `oxfmt --write` to format. The installer and extractor tests use synthetic game directories and run with just Node.js 24 via `node --test test/*.test.mjs`.
+Run `test/check.sh` to check formatting, lint and run the tests. Use `oxfmt --write` to format. The installer, extractor and dialogue tests run with just Node.js 24 via `node --test test/*.test.mjs`.
 
 For rendering and controls, follow [verify-misha](.agents/skills/verify-misha/SKILL.md). It drives real MV and MZ games in temporary copies with fresh NW.js profiles. Keep games, assets, glossaries and screenshots outside this repository.
 

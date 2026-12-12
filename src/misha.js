@@ -204,6 +204,35 @@
         return text.split(boundaries);
     }
 
+    function coloredPhrase(parts) {
+        if (parts.length < 5 || parts.length % 4 !== 1) return;
+        const chunks = parts.filter((_, index) => index % 2 === 0);
+        if (chunks.some((part) => /[\\\x1b<>]/.test(part))) return;
+        if (chunks.filter((part) => sourceScript.test(part)).length < 2) return;
+        const codes = [];
+        let phrase = parts[0];
+        for (let i = 1; i < parts.length; i += 4) {
+            const [start, span, end, after] = parts.slice(i, i + 4);
+            if (!/^\\C\[[1-9]\d*\]$/i.test(start) || !/^\\C\[0\]$/i.test(end) || !span.trim()) return;
+            const tag = "c" + codes.length;
+            phrase += "<" + tag + ">" + span + "</" + tag + ">" + after;
+            codes.push({ tag, start, end });
+        }
+        if (phrase.length <= 1200) return { phrase: phrase.trim(), codes };
+    }
+
+    function restoreColors(translation, codes) {
+        if (/[\\＼]|%\d/.test(translation)) throw new Error("Unexpected control code");
+        let index = 0;
+        const text = translation.replace(/<(c\d+)>([^<>]+)<\/\1>/g, (_, tag, span) => {
+            const code = codes[index++];
+            if (code?.tag !== tag || !span.trim()) throw new Error("Invalid color span");
+            return code.start + span + code.end;
+        });
+        if (index !== codes.length || /[<>]/.test(text)) throw new Error("Invalid color tags");
+        return text;
+    }
+
     // Some games put a colored 【speaker】 on its own line instead of using a name box.
     const inlineSpeaker = /^((?:\\>)?【(?:\\C\[\d+\])?)([^【】\\\r\n]+)((?:\\C\[0\])?】(?:\\<)?\r?\n)/i;
 
@@ -231,7 +260,20 @@
         ]
             .filter(Boolean)
             .join("\n");
-        return textParts(text, options.paragraph)
+        const parts = textParts(text, options.paragraph);
+        const colored = options.paragraph && japaneseToEnglish && text.length <= 1200 && coloredPhrase(parts);
+        if (colored) {
+            const { phrase, codes } = colored;
+            const terms = matchingTerms(plainPage(text));
+            const key = JSON.stringify(["color:1", text, context, terms]);
+            if (cache.has(key)) return text.replace(text.trim(), () => cache.get(key));
+            const job = enqueue(key, phrase, context, terms, Boolean(options.priority), text, codes);
+            if (job) {
+                if (waitingFor) waitingFor.push(job);
+                return text;
+            }
+        }
+        return parts
             .map((part, index) => {
                 if (index % 2 || !sourceScript.test(part)) return part;
                 const phrase = part.trim();
@@ -256,7 +298,7 @@
         return lookup(text, { label: true, priority });
     }
 
-    function enqueue(key, phrase, context, terms, priority, original) {
+    function enqueue(key, phrase, context, terms, priority, original, codes) {
         const existing = jobs.get(key);
         if (existing) {
             existing.priority ||= priority;
@@ -265,7 +307,7 @@
         }
         if ((failed.get(key) || 0) > Date.now() || jobs.size >= 256) return;
 
-        const job = { key, phrase, context, terms, priority, originals: new Set([original]) };
+        const job = { key, phrase, context, terms, priority, codes, originals: new Set([original]) };
         jobs.set(key, job);
         queueMicrotask(runQueue);
         return job;
@@ -298,17 +340,19 @@
             if (choice?.finish_reason !== "stop" || typeof contents !== "string" || !contents.trim()) {
                 throw new Error("Incomplete translation");
             }
+            if (job.codes && /[\x1b\f]/.test(contents)) throw new Error("Unexpected escape or page break");
             const translation = contents
                 .trim()
                 .replace(/[\u0000-\u0009\u000b-\u001f]+/g, " ")
                 .replace(/\\(?=[a-z[.$|^!><{}\\])/gi, "＼");
-            remember(job.key, translation);
+            remember(job.key, job.codes ? restoreColors(translation, job.codes) : translation);
             failed.delete(job.key);
             scheduleRedraw(job.originals);
         } catch {
             if (!controller.signal.aborted) {
                 failed.set(job.key, Date.now() + 10000);
                 if (failed.size > 256) failed.delete(failed.keys().next().value);
+                if (job.codes) scheduleRedraw(job.originals);
             }
         } finally {
             if (jobs.get(job.key) === job) jobs.delete(job.key);
@@ -793,7 +837,13 @@
 
     function getDialogue(window, message, source, options, scrolling) {
         const existing = pendingDialogue.get(window);
-        if (existing?.queue === message._texts && existing.source === source) return existing;
+        if (existing?.queue === message._texts && existing.source === source) {
+            if (existing.waitingFor.some((job) => job.codes && failed.has(job.key))) {
+                existing.waitingFor.length = 0;
+                lookup(source, options, existing.waitingFor);
+            }
+            return existing;
+        }
 
         const blocks = scrolling ? splitScrollingText(source) : [source];
         const record = { source, queue: message._texts, deadline: Date.now() + 2500, waitingFor: [], blocks };

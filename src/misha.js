@@ -794,6 +794,9 @@
     }
 
     function wrapMessage(window, text, scrolling) {
+        if (!scrolling && targetLanguage === "en") {
+            text = text.replace(/([A-Za-z,]) *\r?\n(?=[a-z])/g, "$1 ");
+        }
         window.resetFontSettings();
         const startX = scrolling ? 16 : window.newLineX({ rtl: false });
         const contentsWidth = window._reservedRect

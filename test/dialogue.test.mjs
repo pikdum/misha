@@ -105,6 +105,16 @@ async function display(source, reply, { menuSize = 0, visits = [0] } = {}) {
 const colors = String.raw`\c[2]赤\C[0]と\C[4]青\c[0]`;
 const tagged = "<c0>赤</c0>と<c1>青</c1>";
 
+test("English continuations reflow without joining speakers, pauses or paragraphs", async () => {
+    const header = "\\>【\\c[1]ミカ\\c[0]】\\<\n";
+    const reply = "This is\nwhere the legend\r\nslumbers...\nwait!\nStay here.\n\njust a moment.";
+    const { displayed } = await display(header + "ここが\n伝説の眠る場所……", reply);
+    assert.equal(
+        displayed,
+        "\\>【\\c[1]Mika\\c[0]】\\<\nThis is where the legend slumbers...\nwait!\nStay here.\n\njust a moment.",
+    );
+});
+
 test("visible dialogue goes next when 256 menu labels include one active request", async () => {
     const { displayed, requests } = await display("赤", "Menu", { menuSize: 256 });
     assert.deepEqual(requests.slice(0, 2), ["メニュー0", "赤"]);

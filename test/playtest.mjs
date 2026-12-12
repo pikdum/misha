@@ -252,15 +252,17 @@ async function checkGlossaryDialogue(fixture, expectedTranslation, requestIndex)
     await waitFor("the native glossary dialogue to advance", () => evaluate("!$gameMessage.hasText()"));
 }
 
-async function playDialogueEvent(pages, { changePortrait = false } = {}) {
+async function playDialogueEvent(pages, { effects = false } = {}) {
     const commands = pages.flatMap((page) => [
         { code: 101, indent: 0, parameters: ["", 0, 0, 2, ""] },
         { code: 401, indent: 0, parameters: [page] },
     ]);
-    if (changePortrait) {
+    if (effects) {
         commands.splice(
             2,
             0,
+            { code: 225, indent: 0, parameters: [1, 1, 1, false] },
+            { code: 230, indent: 0, parameters: [2] },
             { code: 234, indent: 0, parameters: [100, [0, 0, 0, 0], 1, false] },
             { code: 232, indent: 0, parameters: [100, 0, 0, 0, 0, 0, 100, 100, 255, 0, 1, false] },
         );
@@ -275,9 +277,9 @@ async function playDialogueEvent(pages, { changePortrait = false } = {}) {
                 return current?.source === source && english(current.body) && current.body;
             }),
         );
-        if (changePortrait && rendered.length === 1) {
+        if (effects && rendered.length === 1) {
             await waitFor(
-                "prefetch across picture commands before advancing",
+                "prefetch across a shake, wait and picture changes before advancing",
                 async () => (await translationRequests(pages[1])).length,
             );
             assert.equal(await evaluate("$gameMessage.allText()"), source);
@@ -323,7 +325,7 @@ async function checkDialogueHistory() {
     const next = "彼女は着いたら部屋で待っているそうだ。";
     const current = "もう着いたみたい。部屋で待ってるって。";
     const withHistory = await playDialogueEvent([older, introduction, next, current], {
-        changePortrait: true,
+        effects: true,
     });
     assert.equal((await translationRequests(introduction)).length, 1, "Display reuses the prefetched page");
     const [first] = await translationRequests(current);

@@ -933,6 +933,8 @@
         return recent;
     }
 
+    // Balloon, flash, shake, wait, picture operations and sound effects keep the same event path.
+    const presentationCommands = new Set([213, 224, 225, 230, 231, 232, 233, 234, 235, 250]);
     const showEventText = Game_Interpreter.prototype.command101;
     Game_Interpreter.prototype.command101 = function () {
         const busy = $gameMessage.isBusy();
@@ -943,9 +945,8 @@
         if (!enabled) return result;
         lookup(source, dialogueOptions($gameMessage, false));
 
-        // Portrait changes (Show, Move, Tint Picture) leave the dialogue path unchanged.
         let nextIndex = this._index + (Utils.RPGMAKER_NAME === "MZ" ? 1 : 0);
-        while ([231, 232, 234].includes(this._list?.[nextIndex]?.code)) nextIndex++;
+        while (presentationCommands.has(this._list?.[nextIndex]?.code)) nextIndex++;
         const next = this._list?.[nextIndex];
         if (next?.code === 101) {
             const lines = [];

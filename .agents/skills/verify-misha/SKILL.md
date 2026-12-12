@@ -37,4 +37,6 @@ Repeat with the other game. Omit `--glossary` if unavailable and report that gap
 
 Require zero exit status for each command. Read the logs and inspect the opening screenshot for clipping, untranslated text and missing names. Report the engine, checks, visible result and local evidence paths. Distinguish real opening scenes from injected events. A timeout is a failure: check the last completed action, server health and fixture version before retrying.
 
+The wrapper mutes NW.js with `--mute-audio`. Use the same flag for manual playtests, even under Xvfb. Leave desktop volume and the player's audio settings alone.
+
 The wrapper stops its own NW.js process group and removes its copy and profile on exit. Stop only servers or displays you started. Confirm the logs and screenshot remain in `$proof`. Never commit game data, glossaries, screenshots or logs.

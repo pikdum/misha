@@ -44,7 +44,7 @@ if (process.argv.includes('--offline')) {
 JS
 
 profile="$work/profile"
-(cd "$work/game" && exec setsid "${NW:-nw}" --use-angle=swiftshader --disable-gpu-compositing \
+(cd "$work/game" && exec setsid "${NW:-nw}" --mute-audio --use-angle=swiftshader --disable-gpu-compositing \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --user-data-dir="$profile" .) &
 pid=$!
 for ((i=0; i<200; i++)); do

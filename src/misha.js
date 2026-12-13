@@ -205,6 +205,17 @@
     }
 
     function styledPhrase(parts) {
+        // A final style can run to the page boundary. English may move it
+        // earlier, so keep the reset available if other words follow it.
+        const open = parts.at(-2);
+        const reset = open === "\\{" ? "\\}" : open === "\\}" ? "\\{" : "\\C[0]";
+        const trailing =
+            parts.length % 4 === 3 && (open === "\\{" || open === "\\}" || /^\\C\[[1-9]\d*\]$/i.test(open));
+        if (trailing) {
+            const span = parts.at(-1);
+            const suffix = span.match(/[。！？♡…」』]+$/u)?.[0] || "";
+            parts = [...parts.slice(0, -1), span.slice(0, span.length - suffix.length), reset, suffix];
+        }
         if (parts.length < 5 || parts.length % 4 !== 1) return;
         const chunks = parts.filter((_, index) => index % 2 === 0);
         if (chunks.some((part) => /[\\\x1b<>]/.test(part))) return;
@@ -214,11 +225,11 @@
         for (let i = 1; i < parts.length; i += 4) {
             const [start, span, end, after] = parts.slice(i, i + 4);
             const color = /^\\C\[[1-9]\d*\]$/i.test(start) && /^\\C\[0\]$/i.test(end);
-            const enlarged = start === "\\{" && end === "\\}";
-            if (!(color || enlarged) || !span.trim()) return;
+            const resized = (start === "\\{" && end === "\\}") || (start === "\\}" && end === "\\{");
+            if (!(color || resized) || !span.trim()) return;
             const tag = "c" + codes.length;
             phrase += "<" + tag + ">" + span + "</" + tag + ">" + after;
-            codes.push({ tag, start, end });
+            codes.push({ tag, start, end, trailing: trailing && i + 4 === parts.length });
         }
         if (phrase.length <= 1200) return { phrase: phrase.trim(), codes };
     }
@@ -228,10 +239,14 @@
     function restoreStyles(translation, codes) {
         if (/[\\＼]|%\d/.test(translation)) throw new InvalidStyleTranslation("Unexpected control code");
         let index = 0;
-        const text = translation.replace(/<(c\d+)>([^<>]+)<\/\1>/g, (_, tag, span) => {
+        const text = translation.replace(/<(c\d+)>([^<>]+)<\/\1>/g, (match, tag, span, offset) => {
             const code = codes[index++];
             if (code?.tag !== tag || !span.trim()) throw new InvalidStyleTranslation("Invalid style span");
-            return code.start + span + code.end;
+            return (
+                code.start +
+                span +
+                (code.trailing && offset + match.length === translation.length ? "" : code.end)
+            );
         });
         if (index !== codes.length || /[<>]/.test(text))
             throw new InvalidStyleTranslation("Invalid style tags");
@@ -240,6 +255,55 @@
 
     // Some games put a colored 【speaker】 on its own line instead of using a name box.
     const inlineSpeaker = /^((?:\\>)?【(?:\\C\[\d+\])?)([^【】\\\r\n]+)((?:\\C\[0\])?】(?:\\<)?\r?\n)/i;
+
+    function dialogueSource(text) {
+        return (
+            text
+                // Some event data transposes the slash in a color reset.
+                .replace(/(\\c\[[1-9]\d*\][^\\\r\n]+?)(c)\\\[0\]/gi, "$1\\$2[0]")
+                .replace(/\\\\|\\([NP])\[(\d+)\]/gi, (code, kind, index) => {
+                    if (!kind || !Number(index)) return code;
+                    const actor =
+                        kind.toUpperCase() === "N"
+                            ? globalThis.$gameActors?.actor(Number(index))
+                            : globalThis.$gameParty?.members()[Number(index) - 1];
+                    const name = actor?.name();
+                    return name && !/[\\\x1b\r\n]/.test(name) ? name : code;
+                })
+        );
+    }
+
+    // A sequence like \.お\.し\.ま\.い is a timed reveal of one word.
+    // Leave ordinary pauses between phrases and leading waits in place.
+    function joinTimedLetters(parts) {
+        const result = [];
+        for (let i = 0; i < parts.length; i++) {
+            let part = parts[i];
+            if (i % 2 === 0 && (parts[i - 1] === "\\." || parts[i + 3] === "\\.")) {
+                while (
+                    parts[i + 1] === "\\." &&
+                    parts[i].length === 1 &&
+                    sourceScript.test(parts[i]) &&
+                    parts[i + 2].length === 1 &&
+                    sourceScript.test(parts[i + 2])
+                ) {
+                    part += "\\." + parts[i + 2];
+                    i += 2;
+                }
+            }
+            result.push(part);
+        }
+        return result;
+    }
+
+    function restoreWaits(text, count) {
+        const letters = Array.from(text);
+        const length = letters.length;
+        for (let i = count; i > 0; i--) {
+            letters.splice(Math.round((i * length) / (count + 1)), 0, "\\.");
+        }
+        return letters.join("");
+    }
 
     function lookup(text, options = {}, waitingFor) {
         if (!enabled || typeof text !== "string") return text;
@@ -256,6 +320,13 @@
             const exact = glossary.terms.get(label) || (japaneseToEnglish && commonEnglish.get(label));
             if (exact) return text.replace(label, () => exact);
             if (japaneseToEnglish && /^ファイル\s+\d+$/.test(label)) return text.replace("ファイル", "File");
+        }
+        if (options.paragraph && text.includes("\\")) {
+            const source = dialogueSource(text);
+            if (source !== text) {
+                const translated = lookup(source, options, waitingFor);
+                return translated === source ? text : translated;
+            }
         }
         if (!sourceScript.test(text)) return text;
         const context = [
@@ -278,19 +349,22 @@
                 return text;
             }
         }
-        return parts
+        const fragments = options.paragraph && text.includes("\\.") ? joinTimedLetters(parts) : parts;
+        return fragments
             .map((part, index) => {
                 if (index % 2 || !sourceScript.test(part)) return part;
-                const phrase = part.trim();
+                const raw = part.trim();
+                const phrase = raw.replaceAll("\\.", "");
+                const waits = (raw.length - phrase.length) / 2;
                 if (phrase.length > 1200) return part;
                 const known =
                     (options.label && glossary.terms.get(phrase)) ||
                     (japaneseToEnglish && commonEnglish.get(phrase));
-                if (known) return part.replace(phrase, () => known);
                 const terms = matchingTerms(phrase);
                 const key = JSON.stringify(terms.length ? [phrase, context, terms] : [phrase, context]);
-                if (cache.has(key)) {
-                    return part.replace(phrase, () => cache.get(key));
+                const translation = known || cache.get(key);
+                if (translation) {
+                    return part.replace(raw, () => (waits ? restoreWaits(translation, waits) : translation));
                 }
                 const job = enqueue(key, phrase, context, terms, Boolean(options.priority), text);
                 if (waitingFor && job) waitingFor.push(job);
@@ -596,11 +670,25 @@
         });
     }
 
-    function wrapHelpText(window, text, x, width) {
-        if (!(window instanceof Window_Help) || /[\\\x1b]/.test(text) || !window.contents) return text;
+    function drawHelpText(window, text, x = 0, y = 0, width) {
         window.resetFontSettings();
-        const maxWidth = width || window.contents.width - (x || 0) - 8;
-        return wrapWords(window, text, maxWidth).join("\n");
+        const maxWidth = width || window.contents.width - x - 8;
+        const height = window.lineHeight();
+        const rows = Math.max(1, Math.floor((window.contents.height - y) / height));
+        let lines = wrapWords(window, text, maxWidth);
+        if (lines.length > rows) {
+            const paragraph = text.replace(/\s+/g, " ");
+            lines = wrapWords(window, paragraph, maxWidth);
+            // Bitmap.drawText fits the last row to maxWidth when the paragraph is still too long.
+            if (lines.length > rows) lines = [...lines.slice(0, rows - 1), lines.slice(rows - 1).join(" ")];
+        }
+        let used = 0;
+        for (const line of lines) {
+            window.contents.drawText(line, x, y, maxWidth, height, "left");
+            used = Math.max(used, measureWindowText.call(window, line));
+            y += height;
+        }
+        return Math.min(used, maxWidth);
     }
 
     // Janken measures every prefix of a line. Translate before layout so those
@@ -655,12 +743,20 @@
     function callRichText(window, original, text, args, draw) {
         if (!uiWindow(window) || drawingRichText.has(window)) return original.call(window, text, ...args);
         if (draw) rememberUiText(window, text);
-        const translated = lookupLabel(text);
-        const display =
-            draw && translated !== text ? wrapHelpText(window, translated, args[0], args[2]) : translated;
+        const help = window instanceof Window_Help;
+        const translated = lookup(text, { label: true, paragraph: help });
         drawingRichText.add(window);
         try {
-            return original.call(window, display, ...args);
+            if (
+                draw &&
+                help &&
+                translated !== text &&
+                !/[\\\x1b]/.test(translated) &&
+                !Utils.containsArabic?.(translated)
+            ) {
+                return drawHelpText(window, translated, ...args);
+            }
+            return original.call(window, translated, ...args);
         } finally {
             drawingRichText.delete(window);
         }
@@ -1110,16 +1206,29 @@
         };
     }
 
+    function fitsMessagePage(window, text) {
+        if (text.includes("\f") || Utils.containsArabic?.(text)) return false;
+        const height = window.innerHeight ?? window.contentsHeight();
+        if (!/\\(?:[{}]|FS)/i.test(text)) return text.split("\n").length * window.lineHeight() <= height;
+
+        // Measure without processing message commands, which could replay waits and pauses.
+        window.resetFontSettings();
+        const converted = window.convertEscapeCharacters(text);
+        if (Utils.RPGMAKER_NAME === "MV") {
+            return window.calcTextHeight({ text: converted, index: 0 }, true) <= height;
+        }
+        const spacing = window.lineHeight() - $gameSystem.mainFontSize();
+        let total = 0;
+        for (const line of converted.split("\n")) total += window.maxFontSizeInLine(line) + spacing;
+        window.resetFontSettings();
+        return total <= height;
+    }
+
     function redrawSettledMessage(window, record) {
         const candidate = enabled ? lookup(record.source, record.options) : record.source;
         const rendered = candidate === record.source ? candidate : wrapMessage(window, candidate, false);
         if (rendered === record.rendered) return;
-        const textHeight = window.lineHeight();
-        const fits = (text) =>
-            !/[\f]|\\(?:[{}]|FS)/i.test(text) &&
-            !Utils.containsArabic?.(text) &&
-            text.split("\n").length * textHeight <= window.contentsHeight();
-        if (!fits(record.rendered) || !fits(rendered)) return;
+        if (!fitsMessagePage(window, record.rendered) || !fitsMessagePage(window, rendered)) return;
 
         const x = window.newLineX({ rtl: false });
         const width = window.contentsWidth() - x;

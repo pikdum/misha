@@ -13,7 +13,7 @@ const glossary = "## Context\n\n## Terms\n|Source|Translation|\n|---|---|\n|ミ�
 async function display(
     source,
     reply,
-    { menuSize = 0, visits = [0], width = 800, boxWidth, inspect, createUi } = {},
+    { menuSize = 0, visits = [0], width = 800, boxWidth, inspect, createUi, actors, party, lateHeight } = {},
 ) {
     const requests = [];
     const http = {
@@ -99,12 +99,15 @@ async function display(
     const scene = { children: [] };
     const timers = new Set();
     runInNewContext(plugin, {
+        $gameSystem: { mainFontSize: () => 12 },
+        $gameActors: actors,
+        $gameParty: party,
         $gameMessage,
         Game_Message,
         Window_Message,
         Window_Base,
         Window_ChoiceList: class {},
-        Window_Help: class {},
+        Window_Help: ui?.Help ?? class {},
         Window_ScrollText: class {},
         Window_NameEdit: class {},
         Window_NameInput: class {},
@@ -142,6 +145,34 @@ async function display(
     for (let i = 0; i < menuSize; i++) menu.drawText("メニュー" + i);
     if (menuSize) await Promise.resolve();
     const window = new Window_Message();
+    if (lateHeight) {
+        scene._messageWindow = window;
+        window.isOpen = () => true;
+        window.pause = true;
+        window.lineHeight = () => 20;
+        window.contentsHeight = () => lateHeight + 24;
+        window.innerHeight = lateHeight;
+        window.maxFontSizeInLine = (line) => {
+            if (line.includes("\x1b{")) window.makeFontBigger();
+            return window.contents.fontSize;
+        };
+        window.resetFontSettings = () => {
+            window.contents.fontSize = 12;
+        };
+        window.contents.clearRect = () => {
+            window.displayed = "";
+        };
+        window.contents.drawText = (char) => {
+            window.displayed += char;
+        };
+        window.startMessage();
+        now = 2501;
+        window.startMessage();
+        assert.equal(window.displayed, source);
+        await setImmediate();
+        for (const callback of timers) callback();
+        return { requests, displayed: window.displayed };
+    }
     for (now of visits) {
         $gameMessage._texts = [source];
         window.displayed = undefined;
@@ -400,4 +431,97 @@ test("custom windows translate direct draws after bitmap replacement and keep ri
     const { requests, rows } = await display(label, "Bluebird", { createUi });
     assert.deepEqual(requests, [label, phrase]);
     assert.equal(rows[0].join(""), "RedBluebird");
+});
+
+test("emphasis to the end of a message can move with the translated verb", async () => {
+    assert.deepEqual(await display("「行くと、\\{誓う！」", '"I <c0>swear</c0> to go!"'), {
+        requests: ["「行くと、<c0>誓う</c0>！」"],
+        displayed: '"I \\{swear\\} to go!"',
+    });
+});
+
+test("a trailing color does not split the earlier highlighted sentence", async () => {
+    assert.deepEqual(
+        await display("\\C[2]鍵\\C[0]を得た。\n\\c[8]（追加）", "Got the <c0>key</c0>.\n<c1>(Added)</c1>"),
+        {
+            requests: ["<c0>鍵</c0>を得た。\n<c1>（追加）</c1>"],
+            displayed: "Got the \\C[2]key\\C[0].\n\\c[8](Added)",
+        },
+    );
+});
+
+test("repair a transposed color reset only inside a color span", async () => {
+    assert.deepEqual(await display("この\\c[2]鍵c\\[0]です。", "This is the <c0>key</c0>."), {
+        requests: ["この<c0>鍵</c0>です。"],
+        displayed: "This is the \\c[2]key\\c[0].",
+    });
+});
+
+test("actor and party names use the current game values inside the sentence", async () => {
+    const actors = { actor: (id) => (id === 1 ? { name: () => "ミカ" } : null) };
+    const party = { members: () => [{ name: () => "レイ" }] };
+    assert.deepEqual(await display("\\N[1]ちゃん、\\P[1]です。", "Mika, this is Rei.", { actors, party }), {
+        requests: ["ミカちゃん、レイです。"],
+        displayed: "Mika, this is Rei.",
+    });
+});
+
+test("letter-by-letter reveals translate whole words and retain every short wait", async () => {
+    assert.deepEqual(await display("\\C[4]\\.勇\\.者\\C[0]\\.\\.お\\.し\\.ま\\.い", "Hero"), {
+        requests: ["勇者", "おしまい"],
+        displayed: "\\C[4]\\.He\\.ro\\C[0]\\.\\.H\\.e\\.r\\.o",
+    });
+});
+
+test("a long pause stays between clauses and a failed translation keeps native timing", async () => {
+    assert.deepEqual(await display("赤\n\\|青"), {
+        requests: ["赤", "青"],
+        displayed: "Red\n\\|Blue",
+    });
+    const source = "\\.お\\.し\\.ま\\.い";
+    assert.deepEqual(await display(source), { requests: ["おしまい"], displayed: source });
+});
+
+test("late dialogue preserves enlarged text without replaying waits or erasing a longer page", async () => {
+    const source = "\\{赤\\.";
+    const fits = await display(source, "", { lateHeight: 32 });
+    assert.equal(fits.displayed, "\\{Red");
+    const overflow = await display(source, "", { lateHeight: 31 });
+    assert.equal(overflow.displayed, source);
+});
+
+test("help translates a description together and reflows it into its visible rows", async () => {
+    const source = "火と氷の\n耐性が上がる。";
+    function createUi(Base) {
+        class Help extends Base {
+            constructor(text) {
+                super();
+                this.text = text;
+            }
+            resetFontSettings() {}
+            lineHeight() {
+                return 36;
+            }
+            refresh() {
+                this.rows = [];
+                this.contents.height = 72;
+                this.drawTextEx(this.text, 0, 0, 13);
+            }
+        }
+        return {
+            Help,
+            show(scene) {
+                for (const text of [source, "ミカ", "\\I[1]ミカ"]) {
+                    const help = new Help(text);
+                    scene.children.push(help);
+                    help.refresh();
+                }
+            },
+        };
+    }
+    const { requests, rows } = await display(source, "Resist\nfire and ice damage.", { createUi });
+    assert.deepEqual(requests, [source]);
+    assert.deepEqual(rows[0], ["Resist fire", "and ice damage."]);
+    assert.equal(rows[1].join(""), "Mika");
+    assert.equal(rows[2].join(""), "\\I[1]Mika");
 });
